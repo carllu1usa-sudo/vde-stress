@@ -1,0 +1,404 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using VdeStress.Analyzer;
+using VdeStress.Common;
+
+namespace VdeStress.Cli
+{
+    public static class Program
+    {
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        private static extern uint GetConsoleProcessList(uint[] processList, uint processCount);
+
+        private static bool IsLaunchedByDoubleClick()
+        {
+            try
+            {
+                var pids = new uint[4];
+                return GetConsoleProcessList(pids, 4) == 1 && !Console.IsOutputRedirected;
+            }
+            catch { return false; }
+        }
+
+        public static int Main(string[] args)
+        {
+            Console.OutputEncoding = Encoding.UTF8;
+            if (args.Length == 0)
+            {
+                if (IsLaunchedByDoubleClick())
+                {
+                    string guiExe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "VdeStress.Gui.exe");
+                    if (File.Exists(guiExe))
+                    {
+                        Process.Start(new ProcessStartInfo(guiExe) { UseShellExecute = true });
+                        return 0;
+                    }
+                    PrintUsage();
+                    Console.WriteLine();
+                    Console.WriteLine("提示：这是命令行工具，请在 PowerShell/CMD 中带参数运行，或双击 VdeStress.Gui.exe。按任意键退出...");
+                    Console.ReadKey(true);
+                    return 0;
+                }
+                PrintUsage();
+                return 0;
+            }
+            if (args[0] == "-h" || args[0] == "--help")
+            {
+                PrintUsage();
+                return 0;
+            }
+
+            string cmd = args[0].ToLowerInvariant();
+            var opts = ParseArgs(args.Skip(1).ToArray());
+
+            try
+            {
+                switch (cmd)
+                {
+                    case "preflight":
+                        return CmdPreflight(opts);
+                    case "run":
+                        return CmdRun(opts, "formal");
+                    case "diagnose":
+                        return CmdRun(opts, "diagnose");
+                    case "bisect":
+                        return CmdBisect(opts);
+                    case "status":
+                        return CmdStatus(opts);
+                    case "stop":
+                        return CmdStop(opts);
+                    case "analyze":
+                        return CmdAnalyze(opts);
+                    case "compare":
+                        return CmdCompare(opts);
+                    case "verify-mock":
+                        return CmdVerifyMock(opts);
+                    default:
+                        Console.Error.WriteLine($"未知命令: {cmd}");
+                        PrintUsage();
+                        return ExitCodes.PreflightError;
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("致命错误: " + ex);
+                return ExitCodes.Fail;
+            }
+        }
+
+        private static StressConfig LoadOrBuildConfig(Dictionary<string, string> opts, string forceMode)
+        {
+            StressConfig cfg;
+            if (opts.TryGetValue("config", out string cfgPath) && File.Exists(cfgPath))
+            {
+                cfg = Utilities.FromJson<StressConfig>(File.ReadAllText(cfgPath, Encoding.UTF8));
+            }
+            else if (opts.TryGetValue("from-run", out string fromRun) && Directory.Exists(fromRun))
+            {
+                string srcCfg = Path.Combine(fromRun, "resolved-config.json");
+                cfg = File.Exists(srcCfg) ? Utilities.FromJson<StressConfig>(File.ReadAllText(srcCfg, Encoding.UTF8)) : new StressConfig();
+            }
+            else
+            {
+                cfg = new StressConfig();
+            }
+
+            if (!string.IsNullOrEmpty(forceMode)) cfg.Mode = forceMode;
+            if (opts.TryGetValue("target", out var t)) cfg.TargetKind = t;
+            if (opts.TryGetValue("project", out var p)) cfg.ProjectPath = p;
+            if (opts.TryGetValue("vde-root", out var v)) cfg.VdeRoot = v;
+            if (opts.TryGetValue("out", out var o)) cfg.OutputRoot = o;
+            if (opts.TryGetValue("label", out var l)) cfg.RunLabel = l;
+            if (opts.TryGetValue("duration", out var d) && int.TryParse(d, out int ds)) cfg.DurationSeconds = ds;
+            if (opts.TryGetValue("max-iter", out var mi) && int.TryParse(mi, out int miv)) cfg.MaxIterations = miv;
+            if (opts.TryGetValue("warmup", out var w) && int.TryParse(w, out int ws)) { cfg.WarmupSeconds = ws; cfg.BisectWarmupSeconds = ws; }
+            if (opts.TryGetValue("warmup-iter", out var wi) && int.TryParse(wi, out int wiv)) { cfg.WarmupIterations = wiv; cfg.BisectWarmupIterations = wiv; }
+            if (opts.TryGetValue("sample-ms", out var sm) && int.TryParse(sm, out int smv)) cfg.SampleIntervalMs = smv;
+            if (opts.TryGetValue("window", out var win) && int.TryParse(win, out int winv)) cfg.TroughWindowSeconds = winv;
+            if (opts.TryGetValue("strategy", out var st)) cfg.BisectStrategy = st;
+            if (opts.TryGetValue("step-seconds", out var ss) && int.TryParse(ss, out int ssv)) cfg.BisectStepSeconds = ssv;
+            if (opts.TryGetValue("step-iter", out var si) && int.TryParse(si, out int siv)) cfg.BisectStepIterations = siv;
+            if (opts.TryGetValue("symbol-path", out var sp)) cfg.SymbolPath = sp;
+            if (opts.ContainsKey("allow-side-effects")) cfg.AllowSideEffects = true;
+            if (opts.ContainsKey("allow-concurrent")) cfg.AllowConcurrent = true;
+            if (opts.ContainsKey("strict-child-exception")) cfg.StrictChildExceptionWhenAccept = true;
+            if (opts.ContainsKey("fail-on-warn")) cfg.FailOnWarn = true;
+
+            if (string.IsNullOrWhiteSpace(cfg.RunLabel) && !string.IsNullOrWhiteSpace(cfg.ProjectPath))
+                cfg.RunLabel = Path.GetFileNameWithoutExtension(cfg.ProjectPath);
+
+            return cfg;
+        }
+
+        private static int CmdPreflight(Dictionary<string, string> opts)
+        {
+            var cfg = LoadOrBuildConfig(opts, "formal");
+            string tmp = Path.Combine(Path.GetTempPath(), "vde_stress_preflight_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var rep = RunOrchestrator.RunPreflight(cfg, tmp);
+                Console.WriteLine($"预检结果: {(rep.Passed ? "通过 (PASS)" : "阻断 (BLOCKED)")}");
+                Console.WriteLine($"目标: {rep.TargetKind} | VDE版本: {rep.VdeVersion}");
+                Console.WriteLine($"工程: {rep.ProjectPath} ({rep.ProjectSizeBytes / (1024.0 * 1024.0):F2} MiB, SHA256={rep.ProjectSha256})");
+                Console.WriteLine($"工具树: 总节点={rep.TotalNodes} (块={rep.BlockNodes}, 叶={rep.LeafNodes}, 禁用={rep.DisabledNodes}), 依赖边={rep.Dependencies.Count}, 标量输出={rep.TrackableScalars}");
+                if (rep.Tools.Count > 0)
+                {
+                    Console.WriteLine("工具清单:");
+                    foreach (var t in rep.Tools.Take(40))
+                        Console.WriteLine($"  {(t.IsBlock ? "[Block]" : "[Leaf] ")} {t.Path} ({t.TypeName}){(t.Disabled ? " [DISABLED]" : "")}");
+                    if (rep.Tools.Count > 40) Console.WriteLine($"  ... 另有 {rep.Tools.Count - 40} 个节点");
+                }
+                foreach (var sf in rep.SideEffects)
+                    Console.WriteLine($"  [副作用-{sf.Category}] {sf.ToolPath} ({sf.ToolType}): {sf.Detail}");
+                foreach (var w in rep.Warnings) Console.WriteLine($"  [警告] {w}");
+                foreach (var e in rep.BlockingErrors) Console.Error.WriteLine($"  [阻断] {e}");
+                return rep.Passed ? ExitCodes.Pass : ExitCodes.PreflightError;
+            }
+            finally
+            {
+                try { Directory.Delete(tmp, true); } catch { }
+            }
+        }
+
+        private static int CmdRun(Dictionary<string, string> opts, string mode)
+        {
+            var cfg = LoadOrBuildConfig(opts, mode);
+            if (mode == "diagnose" && !opts.ContainsKey("duration") && !opts.ContainsKey("max-iter") && !opts.ContainsKey("config"))
+            {
+                cfg.DurationSeconds = 2400;
+                cfg.WarmupSeconds = 300;
+            }
+            var (rc, _, _) = RunOrchestrator.ExecuteRun(cfg, quiet: false);
+            return rc;
+        }
+
+        private static int CmdBisect(Dictionary<string, string> opts)
+        {
+            var cfg = LoadOrBuildConfig(opts, "bisect");
+            var (rc, dir, rep) = BisectEngine.ExecuteBisect(cfg, quiet: false);
+            if (rep != null)
+            {
+                Console.WriteLine($"[模式C完成] {rep.SummaryChinese}");
+                Console.WriteLine($"[报告] {Path.Combine(dir, "analysis", "report.html")}");
+            }
+            return rc;
+        }
+
+        private static int CmdStatus(Dictionary<string, string> opts)
+        {
+            if (!opts.TryGetValue("run-dir", out string runDir))
+            {
+                Console.Error.WriteLine("缺少 --run-dir");
+                return ExitCodes.PreflightError;
+            }
+            string statusFile = Path.Combine(runDir, "status.json");
+            if (!File.Exists(statusFile))
+            {
+                Console.WriteLine("尚未生成实时状态文件: " + statusFile);
+                return ExitCodes.PreflightError;
+            }
+            Console.WriteLine(File.ReadAllText(statusFile, Encoding.UTF8));
+            return 0;
+        }
+
+        private static int CmdStop(Dictionary<string, string> opts)
+        {
+            if (!opts.TryGetValue("run-dir", out string runDir))
+            {
+                Console.Error.WriteLine("缺少 --run-dir");
+                return ExitCodes.PreflightError;
+            }
+            string metaPath = Path.Combine(runDir, "control-meta.json");
+            if (!File.Exists(metaPath))
+            {
+                Console.Error.WriteLine("未找到运行控制元数据: " + metaPath);
+                return ExitCodes.PreflightError;
+            }
+            var meta = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(metaPath, Encoding.UTF8));
+            string mmfName = (string)meta["mmf_name"] ?? "";
+            int hostPid = meta["host_pid"] != null ? (int)meta["host_pid"] : 0;
+
+            if (opts.ContainsKey("force") && hostPid > 0)
+            {
+                Win32Native.KillProcessTree(hostPid);
+                Console.WriteLine($"已强制终止进程树 PID={hostPid}");
+                return 0;
+            }
+
+            try
+            {
+                using (var mmf = SharedStateChannel.OpenExisting(mmfName))
+                {
+                    mmf.RequestStop();
+                    Console.WriteLine("已发送优雅停止信号（将等待当前轮结束后封存数据）。");
+                    return 0;
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("发送停止信号失败（进程可能已退出）: " + ex.Message);
+                return ExitCodes.PreflightError;
+            }
+        }
+
+        private static int CmdAnalyze(Dictionary<string, string> opts)
+        {
+            if (!opts.TryGetValue("run-dir", out string runDir) || !Directory.Exists(runDir))
+            {
+                Console.Error.WriteLine("缺少有效的 --run-dir");
+                return ExitCodes.PreflightError;
+            }
+
+            double? tol = opts.TryGetValue("tolerance", out var ts) && double.TryParse(ts, NumberStyles.Float, CultureInfo.InvariantCulture, out double tv) ? tv : (double?)null;
+            double? slow = opts.TryGetValue("slow-ms", out var ss) && double.TryParse(ss, NumberStyles.Float, CultureInfo.InvariantCulture, out double sv) ? sv : (double?)null;
+            int? warm = opts.TryGetValue("warmup-s", out var ws) && int.TryParse(ws, out int wv) ? wv : (int?)null;
+            int? win = opts.TryGetValue("window-s", out var wins) && int.TryParse(wins, out int winv) ? winv : (int?)null;
+
+            bool? strictEx = opts.ContainsKey("strict-child-exception") ? true : (opts.ContainsKey("relaxed-child-exception") ? false : (bool?)null);
+
+            // Offline ETW rescue: if raw ETL files exist in attribution\etw\ and native-alloc-top.json previously failed (e.g. 0x1069),
+            // automatically re-parse with the new 5-tier resilient engine before generating the report!
+            TryRescueOfflineEtw(runDir);
+
+            var (summary, troughs, raw) = OfflineAnalyzer.AnalyzeRunDirectory(runDir, tol, slow, warm, win, strictEx);
+            ReportGenerator.GenerateAll(runDir, summary, troughs, raw);
+
+            Console.WriteLine($"[离线复算完成] 轮次={summary.TotalRuns}, HAC斜率={summary.HacSlopeMiBPerHour:+0.00;-0.00} MiB/h, 标量超差={summary.TotalScalarToleranceViolations}, 退出码={summary.RecommendedExitCode}");
+            Console.WriteLine($"[报告] {Path.Combine(runDir, "analysis", "report.html")}");
+            return summary.RecommendedExitCode;
+        }
+
+        private static void TryRescueOfflineEtw(string runDir)
+        {
+            try
+            {
+                string attrDir = Path.Combine(runDir, "attribution");
+                string etwDir = Path.Combine(attrDir, "etw");
+                if (!Directory.Exists(etwDir)) return;
+
+                bool hasAnyEtl = Directory.GetFiles(etwDir, "*.etl").Any(f => new FileInfo(f).Length >= 4096);
+                if (!hasAnyEtl) return;
+
+                string natPath = Path.Combine(attrDir, "native-alloc-top.json");
+                bool needsRescue = !File.Exists(natPath);
+                if (!needsRescue)
+                {
+                    var existing = Utilities.FromJson<NativeAllocTopReport>(File.ReadAllText(natPath, Encoding.UTF8));
+                    if (existing == null || (existing.TopSources.Count == 0 && (existing.Status.Contains("失败") || existing.Status.Contains("0x1069") || existing.Status.Contains("超时"))))
+                        needsRescue = true;
+                }
+                if (!needsRescue) return;
+
+                var env = RunOrchestrator.CaptureEnvironment(new StressConfig(), Win32Native.GetQpcTicks());
+                if (string.IsNullOrEmpty(env.XperfPath) || !File.Exists(env.XperfPath)) return;
+
+                int pid = 0;
+                string sessPath = Path.Combine(attrDir, "session-summary.json");
+                if (File.Exists(sessPath))
+                {
+                    var sess = Utilities.FromJson<SessionSummary>(File.ReadAllText(sessPath, Encoding.UTF8));
+                    if (sess != null) pid = sess.HostPid;
+                }
+                if (pid <= 0) return;
+
+                double warmupSec = 0;
+                string symbolPath = "";
+                string cfgPath = Path.Combine(runDir, "resolved-config.json");
+                if (File.Exists(cfgPath))
+                {
+                    var cfg = Utilities.FromJson<StressConfig>(File.ReadAllText(cfgPath, Encoding.UTF8));
+                    if (cfg != null)
+                    {
+                        warmupSec = cfg.WarmupSeconds;
+                        symbolPath = cfg.SymbolPath ?? "";
+                    }
+                }
+
+                long actualNetDelta = 0;
+                string layersPath = Path.Combine(attrDir, "attribution-layers.json");
+                if (File.Exists(layersPath))
+                {
+                    var ly = Utilities.FromJson<AttributionLayersReport>(File.ReadAllText(layersPath, Encoding.UTF8));
+                    var wCp = ly?.Checkpoints?.FirstOrDefault(c => c.Stage == "WarmupEnd");
+                    var s1Cp = ly?.Checkpoints?.FirstOrDefault(c => c.Stage == "Stage1_PostGc");
+                    if (wCp != null && s1Cp != null) actualNetDelta = s1Cp.PrivateBytes - wCp.PrivateBytes;
+                }
+
+                Console.WriteLine($"[ETW 离线修复] 检测到残留 ETL 文件（PID={pid}），正在使用 0x1069 兼容模式重新解析 C++ 调用栈...");
+                var rescued = VdeStress.Attribution.NativeEtwSession.AnalyzeEtlFilesInDirectory(
+                    env.XperfPath, etwDir, pid, warmupSec, actualNetDelta, symbolPath, null, 0, 1, out _);
+                if (rescued != null)
+                {
+                    Utilities.WriteJsonAtomic(natPath, rescued);
+                    Console.WriteLine($"[ETW 离线修复完成] 状态={rescued.Status}, 命中来源={rescued.TopSources.Count}");
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[ETW 离线修复跳过] " + ex.Message);
+            }
+        }
+
+        private static int CmdCompare(Dictionary<string, string> opts)
+        {
+            if (!opts.TryGetValue("base", out string dirA) || !opts.TryGetValue("target", out string dirB))
+            {
+                Console.Error.WriteLine("用法: vde-stress compare --base <dirA> --target <dirB>");
+                return ExitCodes.PreflightError;
+            }
+            var (sumA, _, _) = OfflineAnalyzer.AnalyzeRunDirectory(dirA);
+            var (sumB, _, _) = OfflineAnalyzer.AnalyzeRunDirectory(dirB);
+            Console.WriteLine("=== 跨次压测对比 ===");
+            Console.WriteLine($"基线 A: {dirA}");
+            Console.WriteLine($"目标 B: {dirB}");
+            Console.WriteLine($"HAC 谷底斜率: {sumA.HacSlopeMiBPerHour:+0.00;-0.00} -> {sumB.HacSlopeMiBPerHour:+0.00;-0.00} MiB/h (变化 {sumB.HacSlopeMiBPerHour - sumA.HacSlopeMiBPerHour:+0.00;-0.00})");
+            Console.WriteLine($"早末平台增幅: {sumA.EarlyLateDeltaMiB:+0.00;-0.00} -> {sumB.EarlyLateDeltaMiB:+0.00;-0.00} MiB");
+            Console.WriteLine($"耗时 P50/P95: {sumA.LatencyP50Ms:F2}/{sumA.LatencyP95Ms:F2} -> {sumB.LatencyP50Ms:F2}/{sumB.LatencyP95Ms:F2} ms");
+            Console.WriteLine($"退出码:       {sumA.RecommendedExitCode} -> {sumB.RecommendedExitCode}");
+            return 0;
+        }
+
+        private static int CmdVerifyMock(Dictionary<string, string> opts)
+        {
+            string outDir = opts.TryGetValue("out", out string o) ? o : Path.Combine(Directory.GetCurrentDirectory(), "mock-verification-runs");
+            return MockVerificationSuite.RunAll(outDir);
+        }
+
+        private static void PrintUsage()
+        {
+            Console.WriteLine(@"VDE 算法工程连续压测与内存增长归因工具 v1.2
+用法:
+  vde-stress preflight   --project <tolb> [--vde-root <dir>] [--target vde|mock] [--allow-side-effects]
+  vde-stress run         --project <tolb> [--duration 18000] [--warmup 1200] [--out <dir>] [--config <json>]
+  vde-stress diagnose    --project <tolb> [--duration 2400] [--warmup 300] [--from-run <dir>] [--symbol-path <pdb>]
+  vde-stress bisect      --project <tolb> [--strategy auto|timeline|bisect] [--step-seconds 300] [--from-run <dir>]
+  vde-stress status      --run-dir <dir>
+  vde-stress stop        --run-dir <dir> [--force]
+  vde-stress analyze     --run-dir <dir> [--tolerance <float>] [--slow-ms <ms>] [--warmup-s <s>] [--window-s <s>]
+  vde-stress compare     --base <dirA> --target <dirB>
+  vde-stress verify-mock [--out <dir>]
+
+退出码: 0=PASS, 1=WARN, 2=FAIL, 3=PREFLIGHT_ERROR, 4=USER_ABORTED, 5=WATCHDOG_KILLED, 10=DIAG_COMPLETED, 11=DIAG_PARTIAL");
+        }
+
+        private static Dictionary<string, string> ParseArgs(string[] args)
+        {
+            var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i].StartsWith("--"))
+                {
+                    string key = args[i].Substring(2);
+                    string val = (i + 1 < args.Length && !args[i + 1].StartsWith("--")) ? args[++i] : "true";
+                    dict[key] = val;
+                }
+            }
+            return dict;
+        }
+    }
+}

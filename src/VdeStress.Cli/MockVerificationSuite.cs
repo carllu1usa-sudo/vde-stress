@@ -1,0 +1,252 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using VdeStress.Analyzer;
+using VdeStress.Common;
+
+namespace VdeStress.Cli
+{
+    /// <summary>
+    /// Implements Section 8.1 Mock SUT Deterministic Verification Suite from v1.2 SRS.
+    /// Proves end-to-end detection AND attribution accuracy on controlled injected faults.
+    /// </summary>
+    public static class MockVerificationSuite
+    {
+        private class CaseResult
+        {
+            public string Name { get; set; }
+            public bool Passed { get; set; }
+            public string Detail { get; set; }
+            public string ReportPath { get; set; }
+        }
+
+        public static int RunAll(string outRoot)
+        {
+            Directory.CreateDirectory(outRoot);
+            var results = new List<CaseResult>();
+            Console.WriteLine("======================================================================");
+            Console.WriteLine("  VDE 压测与内存增长归因工具 — Mock SUT 确定性验收套件（SRS 8.1）");
+            Console.WriteLine("======================================================================");
+
+            // Case 1: Clean Steady Run (no leak, verifies 48 MiB ToolBlock native working set freed on Dispose)
+            results.Add(RunCase("1. 干净稳态基线 + ToolBlock原生释放校验", () =>
+            {
+                var cfg = BaseMockConfig(outRoot, "case1_clean", "formal", maxIter: 40, warmupIter: 8);
+                cfg.Mock.RejectEveryN = 10; // Ensure normal business Reject is NOT counted as failure!
+                var (rc, dir, sum) = RunOrchestrator.ExecuteRun(cfg, quiet: true);
+                double tbFreed = sum.AttributionLayers?.Breakdown?.Bucket4_ToolBlockBoundNativeMiB ?? 0;
+                bool ok = rc == ExitCodes.Pass
+                    && sum.TotalRuns == 40
+                    && sum.RejectRuns == 4
+                    && sum.ExceptionRuns == 0
+                    && tbFreed >= 35.0; // 48 MiB working set released on Dispose!
+                return (ok, $"ExitCode={rc}, Runs={sum.TotalRuns}(Reject={sum.RejectRuns}), ToolBlock释放回落={tbFreed:F1} MiB, 斜率={sum.HacSlopeMiBPerHour:F2} MiB/h", Path.Combine(dir, "analysis", "report.html"));
+            }));
+
+            // Case 2: Managed Leak Injection -> Mode B ClrMD Top 1 + GC Root Chain
+            results.Add(RunCase("2. 托管泄漏注入 -> ClrMD Top类型与GC Root定位", () =>
+            {
+                var cfg = BaseMockConfig(outRoot, "case2_managed_leak", "diagnose", maxIter: 45, warmupIter: 10);
+                cfg.Mock.ManagedLeakBytesPerRun = 196 * 1024; // ~196 KB/run -> ~6.8 MiB post-warmup
+                cfg.Mock.ManagedLeakToolIndex = 5;
+                cfg.UseEtwNativeTracking = false;
+                var (rc, dir, sum) = RunOrchestrator.ExecuteRun(cfg, quiet: true);
+                double mgdGrowth = sum.AttributionLayers?.Breakdown?.Bucket2_ManagedLiveGrowthMiB ?? 0;
+                var topType = sum.ManagedHeapDiff?.TopGrowingTypes?.FirstOrDefault();
+                bool hitType = topType != null && topType.TypeName.Contains("Byte[]") && topType.BytesDelta > 3 * 1024 * 1024;
+                bool hitRoot = topType != null && !string.IsNullOrEmpty(topType.SampleGcRootPath) &&
+                    (topType.SampleGcRootPath.Contains("MockLeakHolder") || topType.SampleGcRootPath.Contains("List") || topType.SampleGcRootPath.Contains("Static"));
+                bool ok = (rc == ExitCodes.DiagCompleted || rc == ExitCodes.DiagPartial) && mgdGrowth >= 4.0 && hitType && hitRoot;
+                return (ok, $"托管存活净增={mgdGrowth:F2} MiB, ClrMD Top1={topType?.TypeName}(+{topType?.BytesDelta / (1024.0 * 1024.0):F2} MiB), GCRoot=[{topType?.SampleGcRootPath}]", Path.Combine(dir, "analysis", "report.html"));
+            }));
+
+            // Case 3: Native Windows Heap Leak Injection -> Bucket 5 + WindowsHeap/Native Region + Non-Green Exit
+            results.Add(RunCase("3. 原生 Windows Heap 泄漏 -> 六维拆账 + 堆区域定位", () =>
+            {
+                var cfg = BaseMockConfig(outRoot, "case3_native_heap", "formal", maxIter: 55, warmupIter: 10);
+                cfg.Mock.BaseWorkMs = 80; // ~4.4s steady run -> >=6 rolling trough windows
+                cfg.Mock.NativeHeapLeakBytesPerRun = 256 * 1024; // 45 * 256 KB = 11.25 MiB on Process Heap
+                cfg.Mock.NativeHeapLeakBlocksPerRun = 8;
+                cfg.Mock.NativeHeapLeakToolIndex = 5;
+                var (rc, dir, sum) = RunOrchestrator.ExecuteRun(cfg, quiet: true);
+                var b = sum.AttributionLayers?.Breakdown;
+                bool heapIncreased = sum.VmRegionDiffs.Any(v => (v.Category == "WindowsHeap" || v.Category == "VirtualAllocPrivate") && v.DeltaBytes > 4 * 1024 * 1024);
+                bool ok = (rc == ExitCodes.Warn || rc == ExitCodes.Fail)
+                    && b != null && b.Bucket2_ManagedLiveGrowthMiB < 1.5
+                    && b.Bucket5_ProcessPersistentNativeMiB >= 6.0
+                    && b.PrimarySuspectCategory.Contains("原生")
+                    && heapIncreased;
+                return (ok, $"ExitCode={rc}, HAC斜率={sum.HacSlopeMiBPerHour:F0} MiB/h, 托管净增={b?.Bucket2_ManagedLiveGrowthMiB:F2} MiB, 进程永久原生残留={b?.Bucket5_ProcessPersistentNativeMiB:F2} MiB, 主疑似=[{b?.PrimarySuspectCategory}]", Path.Combine(dir, "analysis", "report.html"));
+            }));
+
+            // Case 4: Native VirtualAlloc Large-Block Leak Injection -> Bucket 5 + VirtualAllocPrivate Region
+            results.Add(RunCase("4. 原生 VirtualAlloc 大块泄漏 -> 区域块大小分类定位", () =>
+            {
+                var cfg = BaseMockConfig(outRoot, "case4_virtualalloc", "formal", maxIter: 50, warmupIter: 10);
+                cfg.Mock.BaseWorkMs = 80; // ~4s steady run -> >=6 rolling trough windows
+                cfg.Mock.NativeVirtualAllocBytesPerRun = 512 * 1024; // 40 * 512 KB = 20 MiB VirtualAlloc
+                cfg.Mock.NativeVirtualAllocToolIndex = 13;
+                var (rc, dir, sum) = RunOrchestrator.ExecuteRun(cfg, quiet: true);
+                var b = sum.AttributionLayers?.Breakdown;
+                var vaRow = sum.VmRegionDiffs.FirstOrDefault(v => v.Category == "VirtualAllocPrivate" && v.DeltaBytes > 10 * 1024 * 1024);
+                bool ok = (rc == ExitCodes.Warn || rc == ExitCodes.Fail)
+                    && b != null && b.Bucket5_ProcessPersistentNativeMiB >= 12.0
+                    && vaRow != null;
+                return (ok, $"ExitCode={rc}, HAC斜率={sum.HacSlopeMiBPerHour:F0} MiB/h, 进程原生残留={b?.Bucket5_ProcessPersistentNativeMiB:F2} MiB, VM区域命中={vaRow?.Category}[{vaRow?.SubDetail}](+{vaRow?.DeltaBytes / (1024.0 * 1024.0):F1} MiB, +{vaRow?.DeltaRegionCount}块)", Path.Combine(dir, "analysis", "report.html"));
+            }));
+
+            // Case 5: Handle Leak + Sustained Slow-State + Scalar Drift + Offline Tolerance Re-analysis
+            results.Add(RunCase("5. 句柄泄漏 + 持续慢态 + 标量漂移与离线容差重算", () =>
+            {
+                var cfg = BaseMockConfig(outRoot, "case5_handle_slow_drift", "formal", maxIter: 60, warmupIter: 8);
+                cfg.Mock.BaseWorkMs = 15;
+                cfg.Mock.HandleLeakPerRun = 4; // 208 Event handles leaked!
+                cfg.Mock.SlowStartIteration = 25;
+                cfg.Mock.SlowEndIteration = 42;
+                cfg.Mock.SlowExtraMs = 60; // sustained 4x slow-state
+                cfg.Mock.DriftAtIteration = 50;
+                cfg.Mock.DriftDelta = 0.02; // small numeric drift
+                cfg.ScalarTolerance = 0.0;
+
+                var (rc, dir, sumStrict) = RunOrchestrator.ExecuteRun(cfg, quiet: true);
+                var evHandle = sumStrict.HandleTypeDiffs.FirstOrDefault(h => h.TypeName.Equals("Event", StringComparison.OrdinalIgnoreCase));
+                bool handleOk = evHandle != null && evHandle.DeltaCount >= 120;
+                bool slowOk = sumStrict.SlowIntervals.Count >= 1;
+                bool strictDriftOk = sumStrict.TotalScalarToleranceViolations >= 10;
+
+                // Now re-analyze OFFLINE with tolerance=0.05 without re-running!
+                var (sumRelaxed, _, _) = OfflineAnalyzer.AnalyzeRunDirectory(dir, overrideTolerance: 0.05);
+                bool offlineReevalOk = sumRelaxed.TotalScalarChanges >= 10 && sumRelaxed.TotalScalarToleranceViolations == 0;
+
+                bool ok = rc == ExitCodes.Fail && handleOk && slowOk && strictDriftOk && offlineReevalOk;
+                return (ok, $"Event句柄=+{evHandle?.DeltaCount}, 慢态区间={sumStrict.SlowIntervals.Count}次, 严格超差={sumStrict.TotalScalarToleranceViolations} → 离线容差0.05重算超差={sumRelaxed.TotalScalarToleranceViolations}", Path.Combine(dir, "analysis", "report.html"));
+            }));
+
+            // Case 6: Watchdog Hang Kill (+ MiniDump) & Native Access Violation (0xC0000005)
+            results.Add(RunCase("6. 看门狗强杀卡死(MiniDump) + 原生 0xC0000005 崩溃留证", () =>
+            {
+                // 6a: Hang -> Watchdog triggers, writes MiniDump, returns ExitCode 5
+                var hangCfg = BaseMockConfig(outRoot, "case6a_hang", "formal", maxIter: 100, warmupIter: 2);
+                hangCfg.Mock.HangAtIteration = 5;
+                hangCfg.SingleRunTimeoutSeconds = 3;
+                hangCfg.StallTimeoutSeconds = 3;
+                hangCfg.SampleIntervalMs = 500;
+                var (rcHang, dirHang, sumHang) = RunOrchestrator.ExecuteRun(hangCfg, quiet: true);
+                string dumpsDir = Path.Combine(dirHang, "attribution", "dumps");
+                bool dumpCreated = Directory.Exists(dumpsDir) && Directory.GetFiles(dumpsDir, "*.dmp").Any(f => new FileInfo(f).Length > 1024);
+
+                // 6b: Native Access Violation -> decoded 0xC0000005, returns ExitCode 2
+                var crashCfg = BaseMockConfig(outRoot, "case6b_native_crash", "formal", maxIter: 100, warmupIter: 2);
+                crashCfg.Mock.CrashAtIteration = 5;
+                var (rcCrash, dirCrash, sumCrash) = RunOrchestrator.ExecuteRun(crashCfg, quiet: true);
+                var rawCrash = OfflineAnalyzer.LoadRunDirectory(dirCrash);
+                bool crashDecoded = rawCrash.Session.HostExitCodeDecoded.Contains("0xC0000005");
+
+                bool ok = rcHang == ExitCodes.WatchdogKilled && dumpCreated && rcCrash == ExitCodes.Fail && crashDecoded;
+                return (ok, $"卡死退出码={rcHang}, MiniDump={dumpCreated}; 崩溃退出码={rcCrash}, 解码=[{rawCrash.Session.HostExitCodeDecoded}]", Path.Combine(dirHang, "analysis", "report.html"));
+            }));
+
+            // Case 7: Mode C Multi-Leak Dependency-Aware Tool Localization (Path C1 + Path C2!)
+            results.Add(RunCase("7. 模式C(P0) 多泄漏源工具定位：路径C1时间线 + 路径C2依赖感知二分", () =>
+            {
+                // 7a: Path C1 (Per-tool timeline correlation with callbacks enabled)
+                var c1Cfg = BaseMockConfig(outRoot, "case7a_modeC_timeline", "bisect", maxIter: 30, warmupIter: 5);
+                c1Cfg.Mock.NativeHeapLeakBytesPerRun = 196 * 1024;
+                c1Cfg.Mock.NativeHeapLeakToolIndex = 5; // BlobMeasure_05
+                c1Cfg.Mock.NativeVirtualAllocBytesPerRun = 256 * 1024;
+                c1Cfg.Mock.NativeVirtualAllocToolIndex = 13; // DeepSegment_13 (depends on ImageAcquire_01!)
+                c1Cfg.Mock.EnableToolCallbacks = true;
+                c1Cfg.BisectStrategy = "timeline";
+                c1Cfg.BisectStepIterations = 30;
+                c1Cfg.BisectWarmupIterations = 5;
+                c1Cfg.BisectLeakRateThresholdBytesPerRun = 64 * 1024;
+                var (rc1, dir1, rep1) = BisectEngine.ExecuteBisect(c1Cfg, quiet: true);
+                bool c1Hit = rep1 != null
+                    && rep1.SuspectedTools.Count <= 3
+                    && rep1.SuspectedTools.Any(t => t.Contains("BlobMeasure_05"))
+                    && rep1.SuspectedTools.Any(t => t.Contains("DeepSegment_13"));
+
+                // 7b: Path C2 (Disable callbacks, force dependency-aware bisection!)
+                var c2Cfg = BaseMockConfig(outRoot, "case7b_modeC_bisect", "bisect", maxIter: 25, warmupIter: 5);
+                c2Cfg.Mock.BaseWorkMs = 5;
+                c2Cfg.Mock.NativeHeapLeakBytesPerRun = 196 * 1024;
+                c2Cfg.Mock.NativeHeapLeakToolIndex = 5;
+                c2Cfg.Mock.NativeVirtualAllocBytesPerRun = 256 * 1024;
+                c2Cfg.Mock.NativeVirtualAllocToolIndex = 13;
+                c2Cfg.Mock.EnableToolCallbacks = false; // forces Path C2!
+                c2Cfg.BisectStrategy = "bisect";
+                c2Cfg.BisectStepIterations = 25;
+                c2Cfg.BisectWarmupIterations = 5;
+                c2Cfg.BisectLeakRateThresholdBytesPerRun = 64 * 1024;
+                var (rc2, dir2, rep2) = BisectEngine.ExecuteBisect(c2Cfg, quiet: true);
+                bool c2Hit = rep2 != null
+                    && rep2.SuspectedTools.Any(t => t.Contains("BlobMeasure_05"))
+                    && rep2.SuspectedTools.Any(t => t.Contains("DeepSegment_13"))
+                    && rep2.CounterProofVerified;
+
+                bool ok = c1Hit && c2Hit;
+                return (ok, $"C1命中=[{string.Join(",", rep1?.SuspectedTools ?? new List<string>())}]; C2({rep2?.Steps.Count}步)命中=[{string.Join(",", rep2?.SuspectedTools ?? new List<string>())}], 反证={rep2?.CounterProofVerified}", Path.Combine(dir2, "analysis", "report.html"));
+            }));
+
+            Console.WriteLine();
+            Console.WriteLine("----------------------------- 验收汇总 -----------------------------");
+            int passed = 0;
+            foreach (var r in results)
+            {
+                if (r.Passed) passed++;
+                Console.WriteLine($"[{(r.Passed ? "PASS" : "FAIL")}] {r.Name}");
+                Console.WriteLine($"       {r.Detail}");
+                if (!string.IsNullOrEmpty(r.ReportPath))
+                    Console.WriteLine($"       报告: {r.ReportPath}");
+            }
+            Console.WriteLine($"总计: {passed}/{results.Count} 项通过");
+            return passed == results.Count ? ExitCodes.Pass : ExitCodes.Fail;
+        }
+
+        private static CaseResult RunCase(string name, Func<(bool Passed, string Detail, string ReportPath)> fn)
+        {
+            Console.Write($"运行 {name} ... ");
+            try
+            {
+                var (ok, detail, rep) = fn();
+                Console.WriteLine(ok ? "PASS" : "FAIL");
+                return new CaseResult { Name = name, Passed = ok, Detail = detail, ReportPath = rep };
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("ERROR: " + ex.Message);
+                return new CaseResult { Name = name, Passed = false, Detail = ex.ToString() };
+            }
+        }
+
+        private static StressConfig BaseMockConfig(string outRoot, string label, string mode, int maxIter, int warmupIter)
+        {
+            return new StressConfig
+            {
+                RunLabel = label,
+                Mode = mode,
+                TargetKind = "mock",
+                OutputRoot = outRoot,
+                DurationSeconds = 0, // driven by MaxIterations
+                MaxIterations = maxIter,
+                WarmupSeconds = 0,
+                WarmupIterations = warmupIter,
+                SampleIntervalMs = 250,
+                TroughWindowSeconds = 2,
+                PlateauSeconds = 2,
+                SlowWindowRuns = 5,
+                SlowMinDurationSeconds = 0.5,
+                AllowConcurrent = true,
+                AllowSideEffects = true,
+                EnablePostRunAttribution = true,
+                Mock = new MockScenarioOptions
+                {
+                    ToolCount = 16,
+                    BaseWorkMs = 25,
+                    ToolBlockWorkingSetBytes = 48L * 1024 * 1024
+                }
+            };
+        }
+    }
+}

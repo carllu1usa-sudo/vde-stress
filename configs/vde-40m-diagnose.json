@@ -1,0 +1,19 @@
+{
+  "SchemaVersion": "1.2",
+  "RunLabel": "vde-40m-diagnose",
+  "Mode": "diagnose",
+  "TargetKind": "vde",
+  "VdeRoot": "",
+  "ProjectPath": "C:\\Program Files\\Insnex\\InsWorks VDE\\Examples\\ToolBlocks\\2D_BlobInspection_Demo.tolb",
+  "OutputRoot": ".\\runs",
+  "DurationSeconds": 2400,
+  "WarmupSeconds": 300,
+  "SampleIntervalMs": 1000,
+  "UseEtwNativeTracking": true,
+  "UseClrMdManagedDiff": true,
+  "SymbolPath": "",
+  "EnablePostRunAttribution": true,
+  "WorkingCopyPolicy": "delete-on-success",
+  "AllowSideEffects": false,
+  "WorkerStackSizeMB": 64
+}

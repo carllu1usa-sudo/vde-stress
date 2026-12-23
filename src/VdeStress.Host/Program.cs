@@ -1,0 +1,741 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using VdeStress.Attribution;
+using VdeStress.Common;
+
+namespace VdeStress.Host
+{
+    public static class Program
+    {
+        public static int Main(string[] args)
+        {
+            try
+            {
+                var opts = ParseArgs(args);
+                string action = opts.TryGetValue("action", out var a) ? a : "run";
+                string configPath = opts.TryGetValue("config", out var c) ? c : "";
+                string runDir = opts.TryGetValue("run-dir", out var r) ? r : "";
+                string workingProject = opts.TryGetValue("working-project", out var w) ? w : "";
+                string mmfName = opts.TryGetValue("mmf", out var m) ? m : "";
+                string syncPrefix = opts.TryGetValue("sync-prefix", out var sp) ? sp : "";
+
+                if (string.IsNullOrEmpty(configPath) || !File.Exists(configPath))
+                {
+                    Console.Error.WriteLine("Missing --config file.");
+                    return ExitCodes.PreflightError;
+                }
+
+                var config = Utilities.FromJson<StressConfig>(File.ReadAllText(configPath, Encoding.UTF8));
+                if (string.IsNullOrEmpty(workingProject)) workingProject = config.ProjectPath;
+
+                int stackBytes = Math.Max(4, config.WorkerStackSizeMB) * 1024 * 1024;
+                int exitCode = 0;
+                Exception workerException = null;
+
+                var staThread = new Thread(() =>
+                {
+                    try
+                    {
+                        if (action.Equals("preflight", StringComparison.OrdinalIgnoreCase))
+                        {
+                            exitCode = RunPreflight(config, workingProject, opts.TryGetValue("out", out var outFile) ? outFile : "");
+                        }
+                        else
+                        {
+                            exitCode = RunExecution(config, workingProject, runDir, mmfName, syncPrefix);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        workerException = ex;
+                        exitCode = ExitCodes.Fail;
+                    }
+                }, stackBytes);
+
+                staThread.SetApartmentState(ApartmentState.STA);
+                staThread.IsBackground = false;
+                staThread.Start();
+                staThread.Join();
+
+                if (workerException != null)
+                {
+                    Console.Error.WriteLine("HOST_UNHANDLED_EXCEPTION: " + workerException);
+                }
+                return exitCode;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("HOST_BOOTSTRAP_ERROR: " + ex);
+                return ExitCodes.Fail;
+            }
+        }
+
+        private static IToolBlockAdapter CreateAdapter(StressConfig config)
+        {
+            return string.Equals(config.TargetKind, "mock", StringComparison.OrdinalIgnoreCase)
+                ? (IToolBlockAdapter)new MockToolBlockAdapter()
+                : new VdeToolBlockAdapter();
+        }
+
+        private static int RunPreflight(StressConfig config, string projectPath, string outPath)
+        {
+            using (var adapter = CreateAdapter(config))
+            {
+                var report = adapter.InspectProject(config, projectPath);
+                if (!string.IsNullOrEmpty(outPath))
+                    Utilities.WriteJsonAtomic(outPath, report);
+                else
+                    Console.WriteLine(Utilities.ToJson(report));
+                return report.Passed ? ExitCodes.Pass : ExitCodes.PreflightError;
+            }
+        }
+
+        private static int RunExecution(StressConfig config, string workingProject, string runDir, string mmfName, string syncPrefix)
+        {
+            bool isFormal = config.Mode.Equals("formal", StringComparison.OrdinalIgnoreCase);
+            bool isDiagnose = config.Mode.Equals("diagnose", StringComparison.OrdinalIgnoreCase);
+            bool isBisect = config.Mode.Equals("bisect", StringComparison.OrdinalIgnoreCase);
+
+            string dataDir = isFormal ? Path.Combine(runDir, "formal") : Path.Combine(runDir, "attribution");
+            string attrDir = Path.Combine(runDir, "attribution");
+            Directory.CreateDirectory(dataDir);
+            Directory.CreateDirectory(attrDir);
+
+            SharedStateChannel mmf = !string.IsNullOrEmpty(mmfName) ? SharedStateChannel.OpenExisting(mmfName) : null;
+            var shared = mmf != null ? mmf.Read() : new SharedRunState
+            {
+                Magic = SharedStateChannel.ExpectedMagic,
+                Version = 1,
+                QpcFreq = Win32Native.GetQpcFrequency(),
+                QpcT0 = Win32Native.GetQpcTicks()
+            };
+            shared.HostPid = Process.GetCurrentProcess().Id;
+            shared.StateCode = (int)RunStateCode.Initializing;
+            shared.LastHeartbeatQpc = Win32Native.GetQpcTicks();
+            mmf?.Write(ref shared);
+
+            var summary = new SessionSummary
+            {
+                Mode = config.Mode,
+                TargetKind = config.TargetKind,
+                HostPid = shared.HostPid,
+                StartUtc = DateTime.UtcNow.ToString("o")
+            };
+
+            var layers = new AttributionLayersReport { Mode = config.Mode };
+            VmSnapshot vmWarmup = null;
+            HandleSnapshot hndWarmup = null;
+            var perToolTimeline = new List<PerToolDeltaRecord>();
+            var perToolTotals = new Dictionary<string, ToolAttributionEntry>(StringComparer.Ordinal);
+
+            // Checkpoint 0: ColdStart (before loading ToolBlock)
+            layers.Checkpoints.Add(CaptureCheckpoint("ColdStart", 0, forcedGc: false, note: "加载工程前基线"));
+
+            long qInitStart = Win32Native.GetQpcTicks();
+            shared.StateCode = (int)RunStateCode.Loading;
+            shared.LastHeartbeatQpc = qInitStart;
+            mmf?.Write(ref shared);
+
+            var adapter = CreateAdapter(config);
+            adapter.InitializeAndLoad(config, workingProject);
+
+            long qInitEnd = Win32Native.GetQpcTicks();
+            summary.InitDurationSeconds = (qInitEnd - qInitStart) / (double)Math.Max(1, shared.QpcFreq);
+
+            // Checkpoint 1: PostLoad
+            layers.Checkpoints.Add(CaptureCheckpoint("PostLoad", 0, forcedGc: false, note: "加载工程后、首次运行前"));
+
+            // Enable per-tool timeline capture in diagnose / bisect modes
+            if ((isDiagnose || isBisect) && config.BisectStrategy != "bisect")
+            {
+                adapter.EnablePerToolTimeline(true, rec =>
+                {
+                    // Store intervals for ETW correlation (capped to avoid unbounded RAM)
+                    if (perToolTimeline.Count < 200000) perToolTimeline.Add(rec);
+
+                    if (!perToolTotals.TryGetValue(rec.ToolPath, out var te))
+                    {
+                        te = new ToolAttributionEntry { ToolPath = rec.ToolPath, ToolType = rec.ToolType };
+                        perToolTotals[rec.ToolPath] = te;
+                    }
+                    te.Invocations++;
+                    te.MeanElapsedMs += rec.ElapsedMs;
+                    // Accumulate SIGNED net deltas so transient alloc+free noise cancels out across iterations!
+                    te.AttributedManagedBytes += rec.ManagedBytesDelta;
+                    long nativeDelta = rec.PrivateBytesDelta - rec.ManagedBytesDelta;
+                    te.AttributedHeapBytes += nativeDelta;
+                    te.AttributedHandleDelta += rec.HandleDelta;
+                });
+            }
+
+            // Prepare CSV writers
+            string runsCsvPath = Path.Combine(dataDir, "runs.csv");
+            string diffsCsvPath = Path.Combine(dataDir, "output-diffs.csv");
+            string baselinePath = Path.Combine(dataDir, "baseline-snapshot.json");
+
+            BaselineSnapshot baseline = null;
+            Dictionary<string, double?> baselineNumerics = new Dictionary<string, double?>(StringComparer.Ordinal);
+            if (!string.IsNullOrEmpty(config.ExternalBaselinePath) && File.Exists(config.ExternalBaselinePath))
+            {
+                baseline = Utilities.FromJson<BaselineSnapshot>(File.ReadAllText(config.ExternalBaselinePath, Encoding.UTF8));
+                foreach (var kv in baseline.ScalarValues)
+                {
+                    if (double.TryParse(kv.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double dv))
+                        baselineNumerics[kv.Key] = dv;
+                }
+            }
+
+            shared.StateCode = (int)RunStateCode.Running;
+            mmf?.Write(ref shared);
+
+            long loopStartQpc = Win32Native.GetQpcTicks();
+            long firstRunQpc = 0;
+            long lastRunEndQpc = loopStartQpc;
+            bool warmupCaptured = false;
+            bool abortedByUser = false;
+            int seq = 0;
+
+            using (var runsWriter = new StreamWriter(new FileStream(runsCsvPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false)))
+            using (var diffsWriter = new StreamWriter(new FileStream(diffsCsvPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false)))
+            {
+                runsWriter.WriteLine("seq,start_utc,end_utc,qpc_start_ticks,qpc_end_ticks,elapsed_ms,extraction_ms,outcome,root_status,message,nodes_total,nodes_nonaccept,status_changed,scalar_tracked,scalar_changed,max_abs_diff,scalar_hash,status_hash,error");
+                diffsWriter.WriteLine("seq,kind,key,baseline_value,actual_value,abs_diff");
+                runsWriter.Flush();
+                diffsWriter.Flush();
+
+                while (true)
+                {
+                    // Check stop request via MMF
+                    if (mmf != null)
+                    {
+                        var cur = mmf.Read();
+                        if (cur.StopRequested != 0)
+                        {
+                            abortedByUser = true;
+                            break;
+                        }
+                    }
+
+                    double elapsedWall = (Win32Native.GetQpcTicks() - loopStartQpc) / (double)Math.Max(1, shared.QpcFreq);
+                    if (config.DurationSeconds > 0 && seq > 0 && elapsedWall >= config.DurationSeconds) break;
+                    if (config.MaxIterations > 0 && seq >= config.MaxIterations) break;
+
+                    seq++;
+                    bool extractScalars = (config.HighFreqScalarSampleEveryN <= 1) || (seq == 1) || (seq % config.HighFreqScalarSampleEveryN == 0);
+
+                    string startUtc = DateTime.UtcNow.ToString("o");
+                    long qStart = Win32Native.GetQpcTicks();
+                    if (seq == 1)
+                    {
+                        firstRunQpc = qStart;
+                        summary.FirstRunStartUtc = startUtc;
+                    }
+
+                    shared.Iteration = seq;
+                    shared.RunInProgress = 1;
+                    shared.LastRunStartQpc = qStart;
+                    shared.LastHeartbeatQpc = qStart;
+                    mmf?.Write(ref shared);
+
+                    ToolRunCapture cap = adapter.ExecuteOnce(seq, extractScalars);
+
+                    long qRunEnd = Win32Native.GetQpcTicks();
+                    double elapsedMs = (qRunEnd - qStart) * 1000.0 / Math.Max(1, shared.QpcFreq);
+                    string endUtc = DateTime.UtcNow.ToString("o");
+
+                    // Consistency comparison & sparse diff recording (timed separately as extraction_ms)
+                    long qExtStart = Win32Native.GetQpcTicks();
+                    int statusChanged = 0;
+                    int scalarChanged = 0;
+                    double maxAbsDiff = 0.0;
+
+                    if (baseline == null && (cap.Outcome == "OK" || cap.Outcome == "Reject" || cap.Outcome == "AcceptWithWarn"))
+                    {
+                        baseline = new BaselineSnapshot
+                        {
+                            BaselineSeq = seq,
+                            CapturedUtc = endUtc,
+                            RootStatus = cap.RootStatus,
+                            NodeStatuses = new Dictionary<string, string>(cap.NodeStatuses, StringComparer.Ordinal),
+                            ScalarValues = new Dictionary<string, string>(cap.ScalarValues, StringComparer.Ordinal),
+                            UncheckedNonScalarOutputs = new List<string>(cap.UncheckedNonScalarOutputs)
+                        };
+                        foreach (var kv in cap.ScalarNumerics) baselineNumerics[kv.Key] = kv.Value;
+                        Utilities.WriteJsonAtomic(baselinePath, baseline);
+                    }
+                    else if (baseline != null)
+                    {
+                        foreach (var kv in baseline.NodeStatuses)
+                        {
+                            cap.NodeStatuses.TryGetValue(kv.Key, out string actual);
+                            actual = actual ?? "<missing>";
+                            if (!string.Equals(kv.Value, actual, StringComparison.Ordinal))
+                            {
+                                statusChanged++;
+                                diffsWriter.WriteLine($"{seq},NodeStatus,{Utilities.CsvEscape(kv.Key)},{Utilities.CsvEscape(kv.Value)},{Utilities.CsvEscape(actual)},");
+                            }
+                        }
+
+                        if (extractScalars)
+                        {
+                            foreach (var kv in baseline.ScalarValues)
+                            {
+                                cap.ScalarValues.TryGetValue(kv.Key, out string actual);
+                                actual = actual ?? "<missing>";
+                                if (!string.Equals(kv.Value, actual, StringComparison.Ordinal))
+                                {
+                                    scalarChanged++;
+                                    double? diff = null;
+                                    if (baselineNumerics.TryGetValue(kv.Key, out var bNum) && bNum.HasValue &&
+                                        cap.ScalarNumerics.TryGetValue(kv.Key, out var aNum) && aNum.HasValue)
+                                    {
+                                        diff = Math.Abs(aNum.Value - bNum.Value);
+                                        if (diff.Value > maxAbsDiff) maxAbsDiff = diff.Value;
+                                    }
+                                    string diffStr = diff.HasValue ? diff.Value.ToString("G17", CultureInfo.InvariantCulture) : "";
+                                    diffsWriter.WriteLine($"{seq},Scalar,{Utilities.CsvEscape(kv.Key)},{Utilities.CsvEscape(kv.Value)},{Utilities.CsvEscape(actual)},{diffStr}");
+                                }
+                            }
+                        }
+                    }
+
+                    string statusHash = ComputeMapHash(cap.NodeStatuses);
+                    string scalarHash = extractScalars ? ComputeMapHash(cap.ScalarValues) : "";
+                    long qExtEnd = Win32Native.GetQpcTicks();
+                    double extractionMs = (qExtEnd - qExtStart) * 1000.0 / Math.Max(1, shared.QpcFreq);
+
+                    runsWriter.WriteLine(string.Join(",",
+                        seq.ToString(CultureInfo.InvariantCulture),
+                        startUtc,
+                        endUtc,
+                        qStart.ToString(CultureInfo.InvariantCulture),
+                        qRunEnd.ToString(CultureInfo.InvariantCulture),
+                        elapsedMs.ToString("F4", CultureInfo.InvariantCulture),
+                        extractionMs.ToString("F4", CultureInfo.InvariantCulture),
+                        Utilities.CsvEscape(cap.Outcome),
+                        Utilities.CsvEscape(cap.RootStatus),
+                        Utilities.CsvEscape(cap.Message),
+                        cap.NodesTotal.ToString(CultureInfo.InvariantCulture),
+                        cap.NodesNonAccept.ToString(CultureInfo.InvariantCulture),
+                        statusChanged.ToString(CultureInfo.InvariantCulture),
+                        cap.ScalarValues.Count.ToString(CultureInfo.InvariantCulture),
+                        scalarChanged.ToString(CultureInfo.InvariantCulture),
+                        maxAbsDiff.ToString("G17", CultureInfo.InvariantCulture),
+                        scalarHash,
+                        statusHash,
+                        Utilities.CsvEscape(cap.Error)));
+
+                    if (seq % 10 == 0 || statusChanged > 0 || scalarChanged > 0 || cap.Outcome != "OK")
+                    {
+                        runsWriter.Flush();
+                        diffsWriter.Flush();
+                    }
+
+                    // Update summary counters
+                    summary.TotalIterations = seq;
+                    summary.PureAlgorithmSeconds += elapsedMs / 1000.0;
+                    if (cap.Outcome == "OK" || cap.Outcome == "AcceptWithWarn") { summary.ValidIterations++; summary.AcceptCount++; }
+                    else if (cap.Outcome == "Reject") { summary.ValidIterations++; summary.RejectCount++; }
+                    else if (cap.Outcome == "ToolException") { summary.ToolExceptionCount++; }
+                    else { summary.RootExceptionCount++; }
+
+                    lastRunEndQpc = qRunEnd;
+                    summary.LastRunEndUtc = endUtc;
+
+                    shared.RunInProgress = 0;
+                    shared.LastRunEndQpc = qRunEnd;
+                    shared.LastElapsedMs = elapsedMs;
+                    shared.LastHeartbeatQpc = qExtEnd;
+                    mmf?.Write(ref shared);
+
+                    // STA message pump discipline between iterations
+                    if (config.StaPumpMessages)
+                    {
+                        Win32Native.PumpPendingStaMessages(32);
+                    }
+
+                    // Warmup end checkpoint (guard against WarmupSeconds >= DurationSeconds)
+                    int effectiveWarmupS = config.WarmupSeconds;
+                    if (config.DurationSeconds > 0 && effectiveWarmupS >= config.DurationSeconds)
+                        effectiveWarmupS = Math.Max(1, config.DurationSeconds / 4);
+
+                    bool warmupReached = !warmupCaptured && (
+                        (config.WarmupIterations > 0 && seq >= config.WarmupIterations) ||
+                        (config.WarmupIterations <= 0 && ((qRunEnd - loopStartQpc) / (double)Math.Max(1, shared.QpcFreq)) >= effectiveWarmupS));
+
+                    if (warmupReached)
+                    {
+                        warmupCaptured = true;
+                        if (isDiagnose || isBisect)
+                        {
+                            // In Mode B/C diagnostic runs, force GC right at warmup end for crisp managed/native baseline
+                            ForceFullCompactGc();
+                            layers.Checkpoints.Add(CaptureCheckpoint("WarmupEnd", seq, forcedGc: true, note: "诊断模式预热结束（GC后基线）"));
+                            // Clear per-tool timeline accrued during warmup so Mode C only counts post-warmup steady growth
+                            perToolTimeline.Clear();
+                            perToolTotals.Clear();
+                            SignalAndWaitController(syncPrefix, "WarmupReady", "WarmupContinue");
+                        }
+                        else
+                        {
+                            // Mode A Formal: ZERO GC perturbation! Only passive lightweight snapshot
+                            layers.Checkpoints.Add(CaptureCheckpoint("WarmupEnd", seq, forcedGc: false, note: "正式模式预热结束（无GC扰动基线）"));
+                            vmWarmup = VmAndHandleInspector.CaptureVmSnapshot(shared.HostPid);
+                            hndWarmup = VmAndHandleInspector.CaptureHandleSnapshot(shared.HostPid);
+                        }
+                    }
+                }
+
+                runsWriter.Flush();
+                diffsWriter.Flush();
+            }
+
+            // Seal formal phase BEFORE any post-run attribution GC!
+            summary.ActualRunWallSeconds = firstRunQpc > 0
+                ? (lastRunEndQpc - firstRunQpc) / (double)Math.Max(1, shared.QpcFreq)
+                : 0.0;
+            summary.FormalDataSealed = true;
+            summary.FinalState = abortedByUser ? "Aborted" : "Completed";
+
+            shared.FormalSealed = 1;
+            shared.StateCode = (int)(abortedByUser ? RunStateCode.Aborted : RunStateCode.FormalSealed);
+            shared.LastHeartbeatQpc = Win32Native.GetQpcTicks();
+            mmf?.Write(ref shared);
+
+            // If warmup was shorter than test duration (e.g. early abort), ensure a fallback warmup checkpoint exists
+            if (!warmupCaptured)
+            {
+                var postLoad = layers.Checkpoints.FirstOrDefault(x => x.Stage == "PostLoad");
+                if (postLoad != null)
+                {
+                    layers.Checkpoints.Add(new LayerCheckpoint
+                    {
+                        Stage = "WarmupEnd",
+                        TimestampUtc = postLoad.TimestampUtc,
+                        Iteration = 0,
+                        ForcedGc = false,
+                        PrivateBytes = postLoad.PrivateBytes,
+                        WorkingSetBytes = postLoad.WorkingSetBytes,
+                        ManagedLiveBytes = postLoad.ManagedLiveBytes,
+                        ClrCommittedBytes = postLoad.ClrCommittedBytes,
+                        ClrReservedBytes = postLoad.ClrReservedBytes,
+                        ClrLohBytes = postLoad.ClrLohBytes,
+                        HandleCount = postLoad.HandleCount,
+                        GdiObjects = postLoad.GdiObjects,
+                        UserObjects = postLoad.UserObjects,
+                        ThreadCount = postLoad.ThreadCount,
+                        GpuDedicatedMb = postLoad.GpuDedicatedMb,
+                        Note = "运行未满预热时长，回退采用 PostLoad 作为拆账基线"
+                    });
+                }
+                if (vmWarmup == null) vmWarmup = VmAndHandleInspector.CaptureVmSnapshot(shared.HostPid);
+                if (hndWarmup == null) hndWarmup = VmAndHandleInspector.CaptureHandleSnapshot(shared.HostPid);
+            }
+
+            // Save per-tool timeline intervals & lightweight delta summary (Mode B / C)
+            if (isDiagnose || isBisect)
+            {
+                var intervals = perToolTimeline.Select(x => new ToolExecutionInterval
+                {
+                    Seq = x.Seq,
+                    ToolPath = x.ToolPath,
+                    ThreadId = x.ThreadId,
+                    QpcStart = x.QpcStart,
+                    QpcEnd = x.QpcEnd,
+                    ElapsedMs = x.ElapsedMs
+                }).ToList();
+                Utilities.WriteJsonAtomic(Path.Combine(attrDir, "tool-intervals.json"), intervals);
+
+                var timelineSummary = new ToolTimelineAttributionReport
+                {
+                    Method = "STA_PerTool_QPC_MemoryDelta",
+                    ToolCallbacksObserved = adapter.ToolCallbacksSupported && perToolTotals.Count > 0
+                };
+                foreach (var te in perToolTotals.Values)
+                {
+                    // Clamp net totals to >= 0 only after summing all iterations
+                    if (te.AttributedManagedBytes < 0) te.AttributedManagedBytes = 0;
+                    if (te.AttributedHeapBytes < 0) te.AttributedHeapBytes = 0;
+                    if (te.AttributedHandleDelta < 0) te.AttributedHandleDelta = 0;
+                    if (te.Invocations > 0)
+                    {
+                        te.MeanElapsedMs /= te.Invocations;
+                        te.BytesPerRun = (double)te.TotalAttributedBytes / te.Invocations;
+                    }
+                    if (te.AttributedManagedBytes >= te.AttributedHeapBytes && te.AttributedManagedBytes > 0)
+                        te.PrimaryCause = "托管堆分配增长";
+                    else if (te.AttributedHeapBytes > 0)
+                        te.PrimaryCause = "原生私有内存增长";
+                    else if (te.AttributedHandleDelta > 0)
+                        te.PrimaryCause = "句柄增长";
+                    timelineSummary.TotalAttributedBytes += te.TotalAttributedBytes;
+                }
+                timelineSummary.Tools = perToolTotals.Values.OrderByDescending(x => x.TotalAttributedBytes).ThenByDescending(x => x.AttributedHandleDelta).ToList();
+                Utilities.WriteJsonAtomic(Path.Combine(attrDir, "tool-timeline-attrib.json"), timelineSummary);
+            }
+
+            // ===== Seamless Post-Run Attribution Phase (Stage 0 -> Stage 1 GC+LOH -> Stage 2 Dispose/Clear+GC) =====
+            if (config.EnablePostRunAttribution || isDiagnose || isBisect)
+            {
+                shared.StateCode = (int)RunStateCode.PostAttribution;
+                shared.LastHeartbeatQpc = Win32Native.GetQpcTicks();
+                mmf?.Write(ref shared);
+
+                // Stage 0: Formal End snapshot (before forced GC)
+                layers.Checkpoints.Add(CaptureCheckpoint("Stage0_FormalEnd", seq, forcedGc: false, note: "正式阶段封存瞬间（强制GC前）"));
+
+                // Stage 1: Forced full blocking compacting GC + LOH compaction (ToolBlock still alive)
+                ForceFullCompactGc();
+                layers.Checkpoints.Add(CaptureCheckpoint("Stage1_PostGc", seq, forcedGc: true, note: "强制完整GC+LOH压缩后（仍持有ToolBlock）"));
+
+                // Capture Mode A VM & Handle diff at Stage 1 (while ToolBlock still alive)
+                if (isFormal && vmWarmup != null && hndWarmup != null)
+                {
+                    var vmEnd = VmAndHandleInspector.CaptureVmSnapshot(shared.HostPid);
+                    var hndEnd = VmAndHandleInspector.CaptureHandleSnapshot(shared.HostPid);
+                    WriteVmDiffCsv(Path.Combine(attrDir, "vm-regions-diff.csv"), VmAndHandleInspector.DiffVmSnapshots(vmWarmup, vmEnd));
+                    WriteHandleDiffCsv(Path.Combine(attrDir, "handles-diff.csv"), VmAndHandleInspector.DiffHandleSnapshots(hndWarmup, hndEnd));
+                }
+
+                // In Mode B/C, notify controller to take ClrMD Snapshot B + GC Roots + VM/Handle diff BEFORE Disposing ToolBlock!
+                if (isDiagnose || isBisect)
+                {
+                    SignalAndWaitController(syncPrefix, "EndReady", "EndContinue");
+                }
+
+                // Stage 2a: Explicit Dispose of ToolBlock
+                adapter.Dispose();
+                layers.Checkpoints.Add(CaptureCheckpoint("Stage2a_PostDispose", seq, forcedGc: false, note: "显式调用 ToolBlock.Dispose() 后"));
+
+                // Stage 2b: Clear all references + full GC + finalizers + full GC
+                adapter.ReleaseAllReferences();
+                adapter = null;
+                ForceFullCompactGc();
+                layers.Checkpoints.Add(CaptureCheckpoint("Stage2b_PostClearAndGc", seq, forcedGc: true, note: "清空全部引用并二次完整GC+终结器后"));
+
+                layers.Breakdown = ComputeSixBuckets(layers.Checkpoints);
+                Utilities.WriteJsonAtomic(Path.Combine(attrDir, "attribution-layers.json"), layers);
+            }
+            else
+            {
+                adapter.Dispose();
+                adapter.ReleaseAllReferences();
+            }
+
+            summary.EndUtc = DateTime.UtcNow.ToString("o");
+            Utilities.WriteJsonAtomic(Path.Combine(dataDir, "session-summary.json"), summary);
+
+            shared.StateCode = (int)(abortedByUser ? RunStateCode.Aborted : RunStateCode.Completed);
+            shared.LastHeartbeatQpc = Win32Native.GetQpcTicks();
+            mmf?.Write(ref shared);
+            mmf?.Dispose();
+
+            return abortedByUser ? ExitCodes.UserAborted : ExitCodes.Pass;
+        }
+
+        private static void ForceFullCompactGc()
+        {
+            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+        }
+
+        private static LayerCheckpoint CaptureCheckpoint(string stage, int iter, bool forcedGc, string note)
+        {
+            IntPtr hProc = new IntPtr(-1);
+            int selfPid;
+            int threadCount;
+            using (var proc = Process.GetCurrentProcess())
+            {
+                selfPid = proc.Id;
+                threadCount = proc.Threads.Count;
+            }
+            long priv = 0, ws = 0;
+            if (Win32Native.GetProcessMemoryInfo(hProc, out var pmc, (uint)Marshal.SizeOf(typeof(Win32Native.PROCESS_MEMORY_COUNTERS_EX))))
+            {
+                priv = (long)pmc.PrivateUsage.ToUInt64();
+                ws = (long)pmc.WorkingSetSize.ToUInt64();
+            }
+            Win32Native.GetProcessHandleCount(hProc, out uint hnd);
+            uint gdi = Win32Native.GetGuiResources(hProc, Win32Native.GR_GDIOBJECTS);
+            uint usr = Win32Native.GetGuiResources(hProc, Win32Native.GR_USEROBJECTS);
+
+            var clr = VmAndHandleInspector.CaptureClrCounters(selfPid);
+            long managedLive = GC.GetTotalMemory(false);
+            double gpuDedMb = 0.0;
+
+            return new LayerCheckpoint
+            {
+                Stage = stage,
+                TimestampUtc = DateTime.UtcNow.ToString("o"),
+                Iteration = iter,
+                ForcedGc = forcedGc,
+                PrivateBytes = priv,
+                WorkingSetBytes = ws,
+                ManagedLiveBytes = managedLive,
+                ClrCommittedBytes = clr.Available && clr.ClrCommittedBytes > 0 ? clr.ClrCommittedBytes : managedLive,
+                ClrReservedBytes = clr.ClrReservedBytes,
+                ClrLohBytes = clr.ClrLohBytes,
+                HandleCount = (int)hnd,
+                GdiObjects = (int)gdi,
+                UserObjects = (int)usr,
+                ThreadCount = threadCount,
+                GpuDedicatedMb = gpuDedMb,
+                Gen0Count = GC.CollectionCount(0),
+                Gen1Count = GC.CollectionCount(1),
+                Gen2Count = GC.CollectionCount(2),
+                Note = note
+            };
+        }
+
+        private static SixBucketBreakdown ComputeSixBuckets(List<LayerCheckpoint> cps)
+        {
+            const double MiB = 1024.0 * 1024.0;
+            var cold = cps.FirstOrDefault(x => x.Stage == "ColdStart");
+            var warm = cps.FirstOrDefault(x => x.Stage == "WarmupEnd") ?? cps.FirstOrDefault(x => x.Stage == "PostLoad");
+            var s0 = cps.FirstOrDefault(x => x.Stage == "Stage0_FormalEnd");
+            var s1 = cps.FirstOrDefault(x => x.Stage == "Stage1_PostGc");
+            var s2b = cps.FirstOrDefault(x => x.Stage == "Stage2b_PostClearAndGc");
+
+            var b = new SixBucketBreakdown();
+            if (warm == null || s0 == null || s1 == null || s2b == null || cold == null) return b;
+
+            b.NetPrivateGrowthSinceWarmupMiB = (s0.PrivateBytes - warm.PrivateBytes) / MiB;
+            b.Bucket1_ReclaimableManagedTempMiB = Math.Max(0, (s0.PrivateBytes - s1.PrivateBytes) / MiB);
+            b.Bucket2_ManagedLiveGrowthMiB = (s1.ManagedLiveBytes - warm.ManagedLiveBytes) / MiB;
+
+            // Only count actual CLR committed heap growth above live managed growth.
+            // Note: .NET CLR Memory PerfCounter only refreshes at GC boundaries, so pre-GC WarmupEnd ClrCommittedBytes
+            // can lag behind ManagedLiveBytes; committed bytes cannot be less than live managed bytes.
+            long effectiveWarmClrCommitted = Math.Max(warm.ClrCommittedBytes, warm.ManagedLiveBytes);
+            long effectiveEndClrCommitted = Math.Max(s1.ClrCommittedBytes, s1.ManagedLiveBytes);
+            double clrCommittedDeltaMiB = (effectiveEndClrCommitted - effectiveWarmClrCommitted) / MiB;
+            b.Bucket3_ClrRetainedOrFragmentedMiB = Math.Max(0.0, clrCommittedDeltaMiB - Math.Max(0.0, b.Bucket2_ManagedLiveGrowthMiB));
+
+            b.Bucket4_ToolBlockBoundNativeMiB = Math.Max(0, (s1.PrivateBytes - s2b.PrivateBytes) / MiB);
+            b.Bucket5_ProcessPersistentNativeMiB = (s2b.PrivateBytes - cold.PrivateBytes) / MiB;
+
+            b.Bucket6_HandleDelta = s1.HandleCount - warm.HandleCount;
+            b.Bucket6_GdiDelta = s1.GdiObjects - warm.GdiObjects;
+            b.Bucket6_UserDelta = s1.UserObjects - warm.UserObjects;
+            b.Bucket6_GpuDedicatedDeltaMiB = s1.GpuDedicatedMb - warm.GpuDedicatedMb;
+
+            // Determine primary suspect
+            double postGcPrivateDeltaMiB = (s1.PrivateBytes - warm.PrivateBytes) / MiB;
+            double persistentNativeSinceWarm = postGcPrivateDeltaMiB
+                - Math.Max(0, b.Bucket2_ManagedLiveGrowthMiB)
+                - Math.Max(0, b.Bucket3_ClrRetainedOrFragmentedMiB);
+
+            if (b.NetPrivateGrowthSinceWarmupMiB < 1.0 && b.Bucket6_HandleDelta < 50 && b.Bucket6_GpuDedicatedDeltaMiB < 16)
+            {
+                b.PrimarySuspectCategory = "无显著内存增长";
+                b.SummaryChinese = $"预热后私有提交净变 {b.NetPrivateGrowthSinceWarmupMiB:+0.00;-0.00;0.00} MiB；释放 ToolBlock 后回收原生工作内存 {b.Bucket4_ToolBlockBoundNativeMiB:F2} MiB，未见显著泄漏。";
+            }
+            else if (b.Bucket2_ManagedLiveGrowthMiB >= Math.Max(1.0, persistentNativeSinceWarm * 0.6))
+            {
+                b.PrimarySuspectCategory = "托管存活对象增长（Managed Leak）";
+                b.SummaryChinese = $"GC 后托管存活堆净增 {b.Bucket2_ManagedLiveGrowthMiB:+0.00;-0.00;0.00} MiB（主导增长源），请查看 ClrMD 托管类型增量与 GC Root 引用链。";
+            }
+            else if (persistentNativeSinceWarm >= 2.0 && b.Bucket5_ProcessPersistentNativeMiB > 2.0 && persistentNativeSinceWarm >= b.Bucket3_ClrRetainedOrFragmentedMiB)
+            {
+                b.PrimarySuspectCategory = "进程级永久未释放原生内存（Native Persistent Leak）";
+                b.SummaryChinese = $"GC 后托管存活变化 {b.Bucket2_ManagedLiveGrowthMiB:+0.00;-0.00;0.00} MiB；释放 ToolBlock 后回收 {b.Bucket4_ToolBlockBoundNativeMiB:F2} MiB，预热后原生净增 {persistentNativeSinceWarm:+0.00;-0.00;0.00} MiB（高于冷启动 {b.Bucket5_ProcessPersistentNativeMiB:+0.00;-0.00;0.00} MiB）。建议核查虚拟内存区域与 ETW 原生调用栈。";
+            }
+            else if (b.Bucket3_ClrRetainedOrFragmentedMiB >= Math.Max(2.0, persistentNativeSinceWarm * 0.8))
+            {
+                b.PrimarySuspectCategory = "CLR 保留/碎片化托管段（LOH/Gen2 Fragmentation）";
+                b.SummaryChinese = $"托管存活变化 {b.Bucket2_ManagedLiveGrowthMiB:+0.00;-0.00;0.00} MiB，但 CLR 已提交段开销增加 {b.Bucket3_ClrRetainedOrFragmentedMiB:+0.00;-0.00;0.00} MiB，疑似大对象堆（LOH）碎片或保留段未退回。";
+            }
+            else if (b.Bucket4_ToolBlockBoundNativeMiB > 0 && persistentNativeSinceWarm > 1.0)
+            {
+                b.PrimarySuspectCategory = "ToolBlock 生命周期绑定原生内存持续累积";
+                b.SummaryChinese = $"托管存活变化 {b.Bucket2_ManagedLiveGrowthMiB:+0.00;-0.00;0.00} MiB；主要增量位于 ToolBlock 生命周期原生工作区（释放后回落 {b.Bucket4_ToolBlockBoundNativeMiB:F2} MiB），疑似算法/缓存池在运行期间持续累积原生内存。";
+            }
+            else if (b.Bucket6_HandleDelta >= 50 || b.Bucket6_GdiDelta >= 50 || b.Bucket6_UserDelta >= 50)
+            {
+                b.PrimarySuspectCategory = "系统句柄 / GDI / USER 对象泄漏";
+                b.SummaryChinese = $"内核句柄净增 {b.Bucket6_HandleDelta:+0;-0;0}（GDI {b.Bucket6_GdiDelta:+0;-0;0}, USER {b.Bucket6_UserDelta:+0;-0;0}），请核查 handles-diff.csv 增长句柄类型。";
+            }
+            else
+            {
+                b.PrimarySuspectCategory = "混合或待深挖增长";
+                b.SummaryChinese = $"净增 {b.NetPrivateGrowthSinceWarmupMiB:+0.00;-0.00;0.00} MiB（托管存活 {b.Bucket2_ManagedLiveGrowthMiB:+0.00;-0.00;0.00} MiB，CLR段 {b.Bucket3_ClrRetainedOrFragmentedMiB:+0.00;-0.00;0.00} MiB，ToolBlock释放回落 {b.Bucket4_ToolBlockBoundNativeMiB:F2} MiB，进程残留 {b.Bucket5_ProcessPersistentNativeMiB:+0.00;-0.00;0.00} MiB）。";
+            }
+
+            return b;
+        }
+
+        private static void SignalAndWaitController(string syncPrefix, string readySuffix, string continueSuffix)
+        {
+            if (string.IsNullOrEmpty(syncPrefix)) return;
+            try
+            {
+                using (var evReady = EventWaitHandle.OpenExisting(syncPrefix + "_" + readySuffix))
+                using (var evContinue = EventWaitHandle.OpenExisting(syncPrefix + "_" + continueSuffix))
+                {
+                    evReady.Set();
+                    evContinue.WaitOne(TimeSpan.FromSeconds(120));
+                }
+            }
+            catch { }
+        }
+
+        private static void WriteVmDiffCsv(string path, List<VmRegionDiffRecord> rows)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("category,sub_detail,baseline_bytes,end_bytes,delta_bytes,baseline_regions,end_regions,delta_regions");
+            foreach (var r in rows)
+            {
+                sb.AppendLine($"{Utilities.CsvEscape(r.Category)},{Utilities.CsvEscape(r.SubDetail)},{r.BaselineBytes},{r.EndBytes},{r.DeltaBytes},{r.BaselineRegionCount},{r.EndRegionCount},{r.DeltaRegionCount}");
+            }
+            Utilities.WriteTextAtomic(path, sb.ToString());
+        }
+
+        private static void WriteHandleDiffCsv(string path, List<HandleTypeDiffRecord> rows)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("type_name,baseline_count,end_count,delta_count");
+            foreach (var r in rows)
+            {
+                sb.AppendLine($"{Utilities.CsvEscape(r.TypeName)},{r.BaselineCount},{r.EndCount},{r.DeltaCount}");
+            }
+            Utilities.WriteTextAtomic(path, sb.ToString());
+        }
+
+        private static string ComputeMapHash(Dictionary<string, string> map)
+        {
+            if (map == null || map.Count == 0) return "";
+            var sb = new StringBuilder(map.Count * 24);
+            foreach (var kv in map.OrderBy(x => x.Key, StringComparer.Ordinal))
+            {
+                sb.Append(kv.Key).Append('=').Append(kv.Value).Append(';');
+            }
+            return Utilities.ComputeStringSha256(sb.ToString()).Substring(0, 16);
+        }
+
+        private static Dictionary<string, string> ParseArgs(string[] args)
+        {
+            var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i].StartsWith("--"))
+                {
+                    string key = args[i].Substring(2);
+                    string val = (i + 1 < args.Length && !args[i + 1].StartsWith("--")) ? args[++i] : "true";
+                    dict[key] = val;
+                }
+            }
+            return dict;
+        }
+    }
+}

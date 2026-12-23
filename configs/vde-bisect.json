@@ -1,0 +1,17 @@
+{
+  "SchemaVersion": "1.2",
+  "RunLabel": "vde-tool-bisect",
+  "Mode": "bisect",
+  "TargetKind": "vde",
+  "VdeRoot": "",
+  "ProjectPath": "C:\\Program Files\\Insnex\\InsWorks VDE\\Examples\\ToolBlocks\\2D_BlobInspection_Demo.tolb",
+  "OutputRoot": ".\\runs",
+  "BisectStrategy": "auto",
+  "BisectStepSeconds": 300,
+  "BisectWarmupSeconds": 60,
+  "BisectMaxSteps": 24,
+  "BisectLeakRateThresholdBytesPerRun": 4096.0,
+  "UseEtwNativeTracking": true,
+  "AllowSideEffects": false,
+  "WorkerStackSizeMB": 64
+}
