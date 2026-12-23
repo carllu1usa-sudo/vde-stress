@@ -36,6 +36,7 @@ namespace VdeStress.Gui
         private Process _activeProcess;
         private string _activeOutputBase;
         private string _latestRunDir;
+        private string _activeSubTrialDir;
         private string _latestReportPath;
 
         private readonly List<Wpf.Ui.Controls.Button> _chips;
@@ -202,6 +203,7 @@ namespace VdeStress.Gui
 
         private void SelectMode(string mode)
         {
+            bool modeChanged = !string.Equals(_selectedMode, mode, StringComparison.OrdinalIgnoreCase);
             _selectedMode = mode;
             var accent = (Brush)TryFindResource("SystemAccentColorPrimaryBrush") ?? new SolidColorBrush(Color.FromRgb(47, 111, 237));
             var normalBorder = (Brush)TryFindResource("CardStrokeColorDefaultBrush") ?? Brushes.LightGray;
@@ -221,13 +223,44 @@ namespace VdeStress.Gui
             StyleCard(CardModeDiagnose, mode == "diagnose");
             StyleCard(CardModeBisect, mode == "bisect");
 
-            // Smart auto-scaling of duration when user switches to Diagnose / Bisect from 5h/8h
-            if (mode == "diagnose" && _durationSec > 3600)
-                ApplyDurationPreset(1800, 180, 120);
-            else if (mode == "bisect" && _durationSec > 600)
-                ApplyDurationPreset(300, 60, 60);
+            // Adapt quick-pick duration chips to the selected mode so users can never accidentally pick 30m/5h per bisect step!
+            ConfigureChipsForMode(mode);
+
+            // Smart auto-scaling of duration only when user switches to a different mode
+            if (modeChanged)
+            {
+                if (mode == "diagnose" && (_durationSec > 3600 || _durationSec == 180))
+                    ApplyDurationPreset(1800, 180, 120);
+                else if (mode == "bisect" && (_durationSec > 600 || _durationSec <= 60))
+                    ApplyDurationPreset(180, 45, 30);
+                else if (mode == "run" && _durationSec == 180)
+                    ApplyDurationPreset(18000, 1200, 300);
+            }
 
             UpdateSchemeAndGuardrail();
+        }
+
+        private void ConfigureChipsForMode(string mode)
+        {
+            if (mode == "bisect")
+            {
+                Chip1m.Content = "每步 1 分钟 (快测)";   Chip1m.Tag = "60,15,15";    Chip1m.Visibility = Visibility.Visible;
+                Chip10m.Content = "每步 2 分钟 (较快)";  Chip10m.Tag = "120,30,20";  Chip10m.Visibility = Visibility.Visible;
+                Chip30m.Content = "每步 3 分钟 (推荐)";  Chip30m.Tag = "180,45,30";  Chip30m.Visibility = Visibility.Visible;
+                Chip1h.Content = "每步 5 分钟 (高精度)"; Chip1h.Tag = "300,60,30";   Chip1h.Visibility = Visibility.Visible;
+                Chip5h.Content = "每步 10 分钟 (慢漏)";  Chip5h.Tag = "600,120,60";  Chip5h.Visibility = Visibility.Visible;
+                Chip8h.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                Chip1m.Content = "1 分钟冒烟";  Chip1m.Tag = "60,10,10";        Chip1m.Visibility = Visibility.Visible;
+                Chip10m.Content = "10 分钟试跑"; Chip10m.Tag = "600,120,60";     Chip10m.Visibility = Visibility.Visible;
+                Chip30m.Content = "30 分钟排查"; Chip30m.Tag = "1800,180,120";   Chip30m.Visibility = Visibility.Visible;
+                Chip1h.Content = "1 小时测试";   Chip1h.Tag = "3600,600,180";    Chip1h.Visibility = Visibility.Visible;
+                Chip5h.Content = "5 小时标准";   Chip5h.Tag = "18000,1200,300";  Chip5h.Visibility = Visibility.Visible;
+                Chip8h.Content = "8 小时通宵";   Chip8h.Tag = "28800,1200,300";  Chip8h.Visibility = Visibility.Visible;
+            }
+            HighlightMatchingChip();
         }
 
         private void DurationChip_Click(object sender, RoutedEventArgs e)
@@ -297,14 +330,21 @@ namespace VdeStress.Gui
                 : $"总时长 {durStr} · 前 {warmStr} 预热不进趋势 · 每 {winStr} 取谷底 · 每 {_sampleMs / 1000.0:0.#}s 采样";
 
             bool isAdmin = Win32Native.IsAdministrator();
-            if (_selectedMode == "diagnose" && _durationSec > 3600)
+            if (_selectedMode == "bisect" && _durationSec > 600)
+            {
+                GuardInfoBar.Severity = InfoBarSeverity.Warning;
+                GuardInfoBar.Title = "每步二分时长过长！";
+                GuardInfoBar.Message = $"工具定位需要自动执行十余步二分，每步设 {durStr} 总耗时将超过 {(_durationSec * 14 / 3600.0):F1} 小时！建议点上方「每步 3 分钟 (推荐)」或「每步 5 分钟 (高精度)」。";
+                GuardInfoBar.IsOpen = true;
+            }
+            else if (_selectedMode == "diagnose" && _durationSec > 3600)
             {
                 GuardInfoBar.Severity = InfoBarSeverity.Warning;
                 GuardInfoBar.Title = "深度追因不建议跑超过 1 小时";
                 GuardInfoBar.Message = "ETW 会记录大量 C++ 原生调用栈导致日志体积很大。通宵 5~8 小时请切换至「标准连续压测」，查具体泄漏源跑 10~30 分钟即可。";
                 GuardInfoBar.IsOpen = true;
             }
-            else if ((_selectedMode == "diagnose" || _selectedMode == "bisect") && !isAdmin)
+            else if (_selectedMode == "diagnose" && !isAdmin)
             {
                 GuardInfoBar.Severity = InfoBarSeverity.Informational;
                 GuardInfoBar.Title = "建议提权以获取 C++ 精确 DLL 调用栈";
@@ -477,6 +517,7 @@ namespace VdeStress.Gui
 
             TxtLog.Clear();
             _latestRunDir = null;
+            _activeSubTrialDir = null;
             _latestReportPath = null;
             _liveSamples.Clear();
             _baselinePrivMiB = -1;
@@ -524,16 +565,24 @@ namespace VdeStress.Gui
         {
             AppendLog(line);
             if (line.StartsWith("[完成] 结果目录:", StringComparison.Ordinal))
-                _latestRunDir = line.Substring("[完成] 结果目录:".Length).Trim();
+            {
+                string dir = line.Substring("[完成] 结果目录:".Length).Trim();
+                if (dir.IndexOf("\\t\\", StringComparison.OrdinalIgnoreCase) < 0)
+                    _latestRunDir = dir;
+            }
             else if (line.StartsWith("[报告] HTML:", StringComparison.Ordinal))
             {
-                _latestReportPath = line.Substring("[报告] HTML:".Length).Trim();
-                if (File.Exists(_latestReportPath)) BtnOpenReport.IsEnabled = true;
+                string p = line.Substring("[报告] HTML:".Length).Trim();
+                if (p.IndexOf("\\t\\", StringComparison.OrdinalIgnoreCase) < 0 && File.Exists(p))
+                {
+                    _latestReportPath = p;
+                    BtnOpenReport.IsEnabled = true;
+                }
             }
             else if (line.StartsWith("[报告]", StringComparison.Ordinal))
             {
                 string p = line.Substring("[报告]".Length).Trim();
-                if (p.EndsWith(".html", StringComparison.OrdinalIgnoreCase) && File.Exists(p))
+                if (p.IndexOf("\\t\\", StringComparison.OrdinalIgnoreCase) < 0 && p.EndsWith(".html", StringComparison.OrdinalIgnoreCase) && File.Exists(p))
                 {
                     _latestReportPath = p;
                     BtnOpenReport.IsEnabled = true;
@@ -582,8 +631,57 @@ namespace VdeStress.Gui
                 if (latest == null) return;
                 _latestRunDir = latest.FullName;
 
+                string bisectBanner = "";
+                string bisectProgPath = System.IO.Path.Combine(latest.FullName, "bisect-progress.json");
+                if (File.Exists(bisectProgPath))
+                {
+                    try
+                    {
+                        var bp = JObject.Parse(File.ReadAllText(bisectProgPath, Encoding.UTF8));
+                        int stepIdx = bp["step_index"] != null ? (int)bp["step_index"] : 0;
+                        string stepLbl = (string)bp["step_label"] ?? "";
+                        bisectBanner = stepIdx > 0 ? $"步{stepIdx} · {stepLbl}" : stepLbl;
+                    }
+                    catch { }
+                }
+
+                // Locate live status.json either at run root (Mode A/B) OR inside newest Mode C sub-trial (\t\<trial>\status.json)
                 string statusPath = System.IO.Path.Combine(latest.FullName, "status.json");
-                if (!File.Exists(statusPath)) return;
+                string activeTrialDir = latest.FullName;
+                if (!File.Exists(statusPath))
+                {
+                    string trialsRoot = System.IO.Path.Combine(latest.FullName, "t");
+                    if (Directory.Exists(trialsRoot))
+                    {
+                        var newestTrial = new DirectoryInfo(trialsRoot)
+                            .GetDirectories()
+                            .OrderByDescending(d => d.LastWriteTimeUtc)
+                            .FirstOrDefault();
+                        if (newestTrial != null)
+                        {
+                            activeTrialDir = newestTrial.FullName;
+                            statusPath = System.IO.Path.Combine(newestTrial.FullName, "status.json");
+                        }
+                    }
+                }
+
+                if (!string.Equals(_activeSubTrialDir, activeTrialDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    _activeSubTrialDir = activeTrialDir;
+                    _liveSamples.Clear();
+                    _baselinePrivMiB = -1;
+                }
+
+                if (!File.Exists(statusPath))
+                {
+                    if (!string.IsNullOrEmpty(bisectBanner))
+                    {
+                        KpiStateVal.Text = bisectBanner;
+                        KpiStateSub.Text = "正在复制副本并加载 VDE 工程...";
+                    }
+                    return;
+                }
+
                 var jo = JObject.Parse(File.ReadAllText(statusPath, Encoding.UTF8));
 
                 string rawState = (string)jo["state"] ?? "";
@@ -598,8 +696,10 @@ namespace VdeStress.Gui
 
                 int pct = _durationSec > 0 ? Math.Max(0, Math.Min(99, (int)(elapsedS * 100.0 / _durationSec))) : 0;
                 RunProgressBar.Value = pct;
-                KpiStateVal.Text = friendlyState;
-                KpiStateSub.Text = $"已运行 {elapsedS:F0}s / 目标 {_durationSec}s";
+                KpiStateVal.Text = string.IsNullOrEmpty(bisectBanner) ? friendlyState : $"{bisectBanner}";
+                KpiStateSub.Text = string.IsNullOrEmpty(bisectBanner)
+                    ? $"已运行 {elapsedS:F0}s / 目标 {_durationSec}s"
+                    : $"{friendlyState} · 本步 {elapsedS:F0}s / {_durationSec}s";
                 KpiIterVal.Text = $"{iter:N0} 轮";
                 KpiIterSub.Text = $"最近耗时：{jo["last_elapsed_ms"]} ms";
                 KpiMemVal.Text = $"{privMiB:F1} MiB";
@@ -898,15 +998,41 @@ namespace VdeStress.Gui
         {
             if (string.IsNullOrEmpty(_latestRunDir) || !Directory.Exists(_latestRunDir))
             {
-                try { _activeProcess?.Kill(); } catch { }
+                try { if (_activeProcess != null && !_activeProcess.HasExited) Win32Native.KillProcessTree(_activeProcess.Id); } catch { }
                 return;
             }
             string cliExe = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "vde-stress.exe");
             try
             {
-                AppendLog("正在发送优雅停止信号（等待当前轮结束并自动拆账生成报告）...");
-                var p = Process.Start(new ProcessStartInfo(cliExe, $"stop --run-dir \"{_latestRunDir}\"") { UseShellExecute = false, CreateNoWindow = true });
-                p?.WaitForExit(3000);
+                // Signal Mode C bisect loop to stop after current sub-trial cleanly
+                try { File.WriteAllText(System.IO.Path.Combine(_latestRunDir, "stop.flag"), DateTime.UtcNow.ToString("o")); } catch { }
+
+                // Locate actual active run folder containing control-meta.json (root for Mode A/B, or newest \t\<trial> for Mode C)
+                string targetStopDir = _latestRunDir;
+                if (!File.Exists(System.IO.Path.Combine(targetStopDir, "control-meta.json")))
+                {
+                    string trialsRoot = System.IO.Path.Combine(_latestRunDir, "t");
+                    if (Directory.Exists(trialsRoot))
+                    {
+                        var newest = new DirectoryInfo(trialsRoot)
+                            .GetDirectories()
+                            .OrderByDescending(d => d.LastWriteTimeUtc)
+                            .FirstOrDefault(d => File.Exists(System.IO.Path.Combine(d.FullName, "control-meta.json")));
+                        if (newest != null) targetStopDir = newest.FullName;
+                    }
+                }
+
+                if (File.Exists(System.IO.Path.Combine(targetStopDir, "control-meta.json")))
+                {
+                    AppendLog("正在发送优雅停止信号（等待当前轮结束并自动保存已有报告）...");
+                    var p = Process.Start(new ProcessStartInfo(cliExe, $"stop --run-dir \"{targetStopDir}\"") { UseShellExecute = false, CreateNoWindow = true });
+                    p?.WaitForExit(3000);
+                }
+                else
+                {
+                    AppendLog("当前尚处于工程预检/复制阶段，正在中止进程树...");
+                    try { if (_activeProcess != null && !_activeProcess.HasExited) Win32Native.KillProcessTree(_activeProcess.Id); } catch { }
+                }
             }
             catch (Exception ex) { AppendLog("停止失败: " + ex.Message); }
         }
