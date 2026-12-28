@@ -441,7 +441,7 @@ namespace VdeStress.Analyzer
                 int end = p - 1;
                 double durS = (runElapsedS[end] - runElapsedS[start]) + runs[end].ElapsedMs / 1000.0;
                 int count = end - start + 1;
-                if (durS < minDurS && count < Math.Max(5, win)) continue;
+                if (durS < minDurS) continue; // SRS 7: above the threshold AND sustained; many fast iterations alone are not a slow phase
 
                 var lats = runs.Skip(start).Take(count).Select(r => r.ElapsedMs).OrderBy(v => v).ToList();
                 var resSlice = resources.Where(s => s.Iteration >= runs[start].Seq && s.Iteration <= runs[end].Seq).ToList();
@@ -457,7 +457,7 @@ namespace VdeStress.Analyzer
                     .Select(g => g.Key)
                     .FirstOrDefault() ?? "";
 
-                string cause = "被测算法/运行时内部阶段慢态";
+                string cause = "算法或运行库自身";
                 if (avgSysCpu - avgProcCpu >= 25.0 && !string.IsNullOrEmpty(topComp))
                     cause = $"疑似外部进程 CPU 抢占（{topComp}）";
                 else if (maxFaults >= 50.0)
@@ -697,7 +697,7 @@ namespace VdeStress.Analyzer
 
             // 1. 稳定性
             string stabStatus = "GREEN";
-            string stabReason = $"完成 {summary.TotalRuns} 轮，有效 {summary.ValidRuns} 轮（Accept={summary.AcceptRuns}, Reject={summary.RejectRuns}），无异常崩溃。";
+            string stabReason = $"完成 {summary.TotalRuns:N0} 轮（Accept {summary.AcceptRuns:N0}，Reject {summary.RejectRuns:N0}），没有异常或崩溃。";
             if (summary.FinalState == "WatchdogKilled" || !string.IsNullOrEmpty(raw.Session.WatchdogTriggerReason))
             {
                 stabStatus = "RED";
@@ -712,9 +712,9 @@ namespace VdeStress.Analyzer
             }
             else if (summary.FinalState == "Aborted")
             {
-                stabStatus = "YELLOW";
-                stabReason = "运行被用户主动中止（非完整结束）。";
-                anyYellow = true;
+                // Stopping early says nothing about the project. The exit code still marks the run as incomplete.
+                stabStatus = summary.TotalRuns > 0 ? VerdictStatus.Green : VerdictStatus.NotEvaluated;
+                stabReason = summary.TotalRuns > 0 ? $"提前停止；已完成的 {summary.TotalRuns:N0} 轮没有异常或崩溃。" : "第一轮完成之前就停止了。";
             }
             else if (summary.TotalRuns == 0)
             {
@@ -734,8 +734,14 @@ namespace VdeStress.Analyzer
             // 2. 内存安全水位
             double hardLimitMiB = cfg.MemoryHardLimitGiB * 1024.0;
             string memSafeStatus = "GREEN";
-            string memSafeReason = $"稳态峰值私有内存 {summary.SteadyMaxPrivateMiB:F1} MiB，低于安全上限 {hardLimitMiB:F0} MiB。";
-            if (summary.SteadyMaxPrivateMiB >= hardLimitMiB)
+            string memSafeReason = $"预热后峰值 {summary.SteadyMaxPrivateMiB:N1} MiB，低于上限 {hardLimitMiB:N0} MiB。";
+            if (summary.SteadyMaxPrivateMiB <= 0)
+            {
+                memSafeStatus = VerdictStatus.NotEvaluated;
+                memSafeReason = TrendJudge.NoMemoryData;
+                anyYellow = true;
+            }
+            else if (summary.SteadyMaxPrivateMiB >= hardLimitMiB)
             {
                 memSafeStatus = "RED";
                 memSafeReason = $"私有内存达到或超过硬上限 {hardLimitMiB:F0} MiB。";
@@ -800,6 +806,7 @@ namespace VdeStress.Analyzer
                     attrStatus = VerdictStatus.NotEvaluated;
                     attrReason = summary.AttributionLayers?.Breakdown == null
                         ? "没有拆账数据（运行中途被终止、崩溃，或关闭了拆账），无法说明内存去向。"
+                        : summary.SteadyMaxPrivateMiB <= 0 ? TrendJudge.NoMemoryData
                         : "预热后内存没有明显净增，没有需要归因的增长。";
                     break;
             }
@@ -807,18 +814,18 @@ namespace VdeStress.Analyzer
 
             // 5. 速度与慢态 / 持续性能退化
             string speedStatus = "GREEN";
-            string speedReason = $"耗时平稳（中位 {summary.LatencyP50Ms:F1} ms，P95 {summary.LatencyP95Ms:F1} ms），未检测到持续慢态或性能退化。";
+            string speedReason = $"中位 {summary.LatencyP50Ms:F1} ms，P95 {summary.LatencyP95Ms:F1} ms，没有持续变慢。";
             if (summary.LatencyDriftPct >= 30.0 && summary.TotalRuns >= 50)
             {
                 speedStatus = "RED";
-                speedReason = $"检测到显著持续性能退化：单轮中位耗时从初期 {summary.EarlyLatencyMedianMs:F1} ms 一路恶化至末期 {summary.LateLatencyMedianMs:F1} ms（变慢 +{summary.LatencyDriftPct:F1}%），伴随 {summary.SlowIntervals.Count} 次慢态区间（首因：{summary.SlowIntervals.FirstOrDefault()?.LikelyCause ?? "被测软件内部退化"}）。";
+                speedReason = $"越跑越慢：单轮中位耗时从初期 {summary.EarlyLatencyMedianMs:F1} ms 升到末期 {summary.LateLatencyMedianMs:F1} ms，慢了 {summary.LatencyDriftPct:F1}%。";
                 anyRed = true;
             }
             else if (summary.SlowIntervals.Count > 0 || (summary.LatencyDriftPct >= 15.0 && summary.TotalRuns >= 50))
             {
                 speedStatus = "YELLOW";
                 speedReason = summary.SlowIntervals.Count > 0
-                    ? $"检测到 {summary.SlowIntervals.Count} 次持续慢态（最长 {summary.SlowIntervals.Max(x => x.DurationSeconds):F1}s，首因：{summary.SlowIntervals[0].LikelyCause}）；初期→末期耗时变化 {summary.LatencyDriftPct:+0.0;-0.0;0.0}%。"
+                    ? $"有 {summary.SlowIntervals.Count} 段时间明显变慢，最长 {summary.SlowIntervals.Max(x => x.DurationSeconds):F0} 秒，可能原因：{summary.SlowIntervals[0].LikelyCause}。末期与初期相比 {summary.LatencyDriftPct:+0.0;-0.0;0.0}%。"
                     : $"单轮耗时从初期 {summary.EarlyLatencyMedianMs:F1} ms 缓升至末期 {summary.LateLatencyMedianMs:F1} ms（+{summary.LatencyDriftPct:F1}%），需关注性能退化。";
                 anyYellow = true;
             }
@@ -826,17 +833,22 @@ namespace VdeStress.Analyzer
 
             // 6. 结果一致性
             string consStatus = "GREEN";
-            string consReason = $"{summary.BaselineNodesCount} 个节点状态与 {summary.BaselineScalarsCount} 个标量输出在允差（{cfg.ScalarTolerance}）内零漂移。";
+            string consReason = $"{summary.BaselineNodesCount} 个节点状态和 {summary.BaselineScalarsCount} 个数值输出全程一致。";
+            if (summary.BaselineNodesCount + summary.BaselineScalarsCount == 0)
+            {
+                consStatus = VerdictStatus.NotEvaluated;
+                consReason = "没有记录到可以比较的输出。";
+            }
             if (summary.TotalNodeStatusChanges > 0 || summary.TotalScalarToleranceViolations > 0)
             {
                 consStatus = "RED";
-                consReason = $"检测到结果漂移：节点状态变化 {summary.TotalNodeStatusChanges} 次，标量超容差 {summary.TotalScalarToleranceViolations} 次（总标量变化 {summary.TotalScalarChanges} 次）。";
+                consReason = $"同一张图的结果变了：节点状态变化 {summary.TotalNodeStatusChanges:N0} 次，数值超出容差 {summary.TotalScalarToleranceViolations:N0} 次（数值变化共 {summary.TotalScalarChanges:N0} 次）。";
                 anyRed = true;
             }
             else if (summary.TotalScalarChanges > 0)
             {
                 consStatus = "YELLOW";
-                consReason = $"标量发生 {summary.TotalScalarChanges} 次微小变化，均在配置容差（{cfg.ScalarTolerance}）内。";
+                consReason = $"数值有 {summary.TotalScalarChanges:N0} 次微小变化，都在容差 {cfg.ScalarTolerance} 以内。";
                 anyYellow = true;
             }
             summary.Verdicts.Add(new DimensionVerdict { Dimension = "结果一致性", Status = consStatus, Reason = consReason, Evidence = $"节点={summary.BaselineNodesCount}, 标量={summary.BaselineScalarsCount}, 真值={summary.GroundTruthAccuracyStatus}" });
@@ -850,7 +862,7 @@ namespace VdeStress.Analyzer
                 }
                 else
                 {
-                    bool nothingToAttribute = summary.AttributionLayers?.Breakdown != null && summary.AttributionEvidenceLevel == AttributionEvidence.NotEvaluated;
+                    bool nothingToAttribute = summary.SteadyMaxPrivateMiB > 0 && summary.AttributionLayers?.Breakdown != null && summary.AttributionEvidenceLevel == AttributionEvidence.NotEvaluated;
                     bool partial = (summary.AttributionEvidenceLevel != AttributionEvidence.Located && !nothingToAttribute)
                         || (summary.NativeAllocTop != null && !summary.NativeAllocTop.IsElevated && summary.AttributionLayers?.Breakdown?.NetPrivateGrowthSinceWarmupMiB > 1.0);
                     summary.RecommendedExitCode = partial ? ExitCodes.DiagPartial : ExitCodes.DiagCompleted;
@@ -891,6 +903,12 @@ namespace VdeStress.Analyzer
             // For the overall line, "nothing to attribute" is not a gap; an unevaluated trend is.
             var relevant = s.Verdicts.Where(v => !(v.Dimension == "内存增长归因" && (v.Status == VerdictStatus.NotEvaluated || v.Status == VerdictStatus.Inconclusive))).ToList();
             s.OverallStatus = SeverityOrder.FirstOrDefault(st => relevant.Any(v => v.Status == st)) ?? VerdictStatus.Green;
+            if (s.SteadyMaxPrivateMiB <= 0 && s.OverallStatus != VerdictStatus.Red)
+            {
+                s.OverallStatus = VerdictStatus.NotEvaluated;
+                s.OverallHeadline = "没有采到内存数据，内存部分无法评价";
+                return;
+            }
             if (!s.IsFormalAcceptanceEligible && s.OverallStatus != VerdictStatus.Red)
             {
                 // A diagnostic run is asked "where does it come from", not "does it pass".
@@ -910,8 +928,12 @@ namespace VdeStress.Analyzer
                 case VerdictStatus.Red:
                 case VerdictStatus.Yellow: s.OverallHeadline = list; break;
                 case VerdictStatus.Inconclusive: s.OverallHeadline = "证据不足，还不能判断内存是否泄漏"; break;
-                case VerdictStatus.NotEvaluated: s.OverallHeadline = "运行正常，但时间太短，没有评价内存是否泄漏"; break;
-                default: s.OverallHeadline = "全部通过"; break;
+                case VerdictStatus.NotEvaluated:
+                    s.OverallHeadline = s.TotalRuns == 0 ? "第一轮完成之前就停止了"
+                        : s.TrendEvaluated ? "已评价的部分全部通过"
+                        : "运行正常，但时间太短，没有评价内存是否泄漏";
+                    break;
+                default: s.OverallHeadline = s.FinalState == "Aborted" ? "已跑的部分全部通过" : "全部通过"; break;
             }
         }
 

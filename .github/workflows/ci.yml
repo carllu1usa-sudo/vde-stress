@@ -9,6 +9,15 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - run: dotnet test tests/VdeStress.Tests
   windows:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -28,8 +37,10 @@ jobs:
         shell: pwsh
         run: |
           $p = Start-Process ./dist/VdeStress.Gui.exe -ArgumentList '--capture-preview', "$PWD/runs/gui" -PassThru
+          $null = $p.Handle # without this, ExitCode is empty after the process ends
           if (-not $p.WaitForExit(90000)) { $p.Kill(); throw 'GUI preview timed out' }
           Get-ChildItem runs/gui
+          if ($p.ExitCode -ne 0) { Get-Content runs/gui/preview-error.txt; throw "GUI preview failed ($($p.ExitCode))" }
       - uses: actions/upload-artifact@v4
         if: always()
         with:

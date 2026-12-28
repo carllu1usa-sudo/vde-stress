@@ -75,7 +75,7 @@ namespace VdeStress.Tests
         {
             var s = new AnalysisSummary
             {
-                ValidTroughWindows = 50, SteadySpanSeconds = 5 * 3600, SteadyP50PrivateMiB = 2700,
+                ValidTroughWindows = 50, SteadySpanSeconds = 5 * 3600, SteadyP50PrivateMiB = 2700, SteadyMaxPrivateMiB = 2800,
                 HacSlopeMiBPerHour = (lo + hi) / 2, HacCiLowMiBPerHour = lo, HacCiHighMiBPerHour = hi,
                 TheilSenCiLowMiBPerHour = lo, TheilSenCiHighMiBPerHour = hi
             };
@@ -87,7 +87,7 @@ namespace VdeStress.Tests
         {
             var s = new AnalysisSummary
             {
-                ValidTroughWindows = 6, SteadySpanSeconds = 4, SteadyP50PrivateMiB = 120,
+                ValidTroughWindows = 6, SteadySpanSeconds = 4, SteadyP50PrivateMiB = 120, SteadyMaxPrivateMiB = 130,
                 AttributionLayers = new AttributionLayersReport { Breakdown = new SixBucketBreakdown { NetPrivateGrowthSinceWarmupMiB = 11 } }
             };
             var (status, reason) = TrendJudge.Judge(s, new StressConfig(), 24 * 1024);

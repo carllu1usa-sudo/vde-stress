@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -17,6 +18,16 @@ namespace VdeStress.Gui
         public LiveSeries Series { get; set; }
         /// <summary>End of warm-up on the same time axis as the series; NaN while unknown.</summary>
         public double WarmupEnd { get; set; } = double.NaN;
+        /// <summary>First iteration. Loading the project is left out from then on: its jump would flatten everything after it.</summary>
+        public double RunStart { get; set; } = double.NaN;
+
+        private IReadOnlyList<LivePoint> Visible()
+        {
+            var all = Series?.Points;
+            if (all == null || double.IsNaN(RunStart)) return all;
+            var run = all.Where(p => p.T >= RunStart).ToList();
+            return run.Count >= 2 ? run : all;
+        }
 
         private Brush Res(string key) => (Brush)FindResource(key);
 
@@ -30,7 +41,7 @@ namespace VdeStress.Gui
             double w = ActualWidth, h = ActualHeight;
             dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, w, h)); // hit-testing for hover
             var muted = Res("TextFillColorSecondaryBrush");
-            var pts = Series?.Points;
+            var pts = Visible();
             if (pts == null || pts.Count < 2 || w < 150 || h < 90)
             {
                 var wait = Text("开始采样后显示内存曲线", muted, 13);
@@ -126,7 +137,7 @@ namespace VdeStress.Gui
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
-            var pts = Series?.Points;
+            var pts = Visible();
             if (pts == null || pts.Count < 2) return;
             double t0 = pts[0].T, t1 = pts[pts.Count - 1].T;
             double t = t0 + (e.GetPosition(this).X - Left) / Math.Max(1, ActualWidth - Left - Right) * (t1 - t0);

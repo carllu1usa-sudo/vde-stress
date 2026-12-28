@@ -19,7 +19,9 @@ namespace VdeStress.Tests
         public double SawtoothMiB = 100;
         public int Seed = 1;
         public string FinalState = "Completed";
+        public bool NoMemoryCounter;
         public string GpuCell = "";
+        public Func<int, double> LatencyMs = _ => 950;
         public bool LegacyGpuColumns;
         public AttributionLayersReport Layers;
         public ManagedHeapDiffReport Managed;
@@ -71,6 +73,7 @@ namespace VdeStress.Tests
             for (int t = 0; t < n; t++)
             {
                 double mb = 2700 + SawtoothMiB * (((t + phase) % 120) / 120.0) + LeakMiBPerHour * t / 3600.0 + NoiseMiB * G();
+                if (NoMemoryCounter) mb = 0;
                 res.Append(string.Join(",", t + 1, "", (60 + t).ToString("F1", I), 1, (long)(mb * 1048576), (long)(mb * 0.8 * 1048576), 1000, GpuCell));
                 res.Append(LegacyGpuColumns ? ",0.0" : "").Append(",Running,").Append(t + 1).Append(",1\n");
             }
@@ -78,7 +81,7 @@ namespace VdeStress.Tests
 
             var runs = new StringBuilder("seq,start_utc,end_utc,qpc_start_ticks,qpc_end_ticks,elapsed_ms,extraction_ms,outcome,root_status,message,nodes_total,nodes_nonaccept,status_changed,scalar_tracked,scalar_changed,max_abs_diff,scalar_hash,status_hash,error\n");
             for (int t = 0; t < n; t++)
-                runs.Append(t + 1).Append(",,,0,0,").Append((950 + 5 * G()).ToString("F2", I)).Append(",0.2,OK,Accept,,16,0,0,18,0,0,a,b,\n");
+                runs.Append(t + 1).Append(",,,0,0,").Append((LatencyMs(t) * (1 + 0.005 * G())).ToString("F2", I)).Append(",0.2,OK,Accept,,16,0,0,18,0,0,a,b,\n");
             File.WriteAllText(Path.Combine(data, "runs.csv"), runs.ToString());
         }
 

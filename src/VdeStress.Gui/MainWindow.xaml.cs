@@ -30,8 +30,8 @@ namespace VdeStress.Gui
         };
 
         private readonly GuiSettings _cfg;
-        private readonly bool _isAdmin = Win32Native.IsAdministrator();
         private readonly bool _preview = !string.IsNullOrEmpty(App.CapturePreviewDir);
+        private readonly bool _isAdmin = string.IsNullOrEmpty(App.CapturePreviewDir) && Win32Native.IsAdministrator();
         private bool _loading = true;
         private bool _closeConfirmed;
 
@@ -373,7 +373,7 @@ namespace VdeStress.Gui
             var box = new MessageBox
             {
                 Title = "测试还在运行",
-                Content = "可以关掉窗口让它在后台跑完，下次打开时会自动接上。\n也可以现在停止，已有数据会保存并生成报告。",
+                Content = new TextBlock { Text = "可以关掉窗口让它在后台跑完，下次打开时会自动接上。\n也可以现在停止，已有数据会保存并生成报告。", TextWrapping = TextWrapping.Wrap },
                 PrimaryButtonText = "后台继续",
                 SecondaryButtonText = "停止测试",
                 CloseButtonText = "取消",

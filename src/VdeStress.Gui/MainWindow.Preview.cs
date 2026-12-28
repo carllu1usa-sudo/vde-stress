@@ -77,7 +77,7 @@ namespace VdeStress.Gui
                 _series.Add(t, priv, priv * 0.93);
             }
             _run = _shown;
-            _runStartT = 45;
+            _runStartT = Chart.RunStart = 46;
             Chart.WarmupEnd = 1245;
             _showLive = true;
             SetLiveLayout(running: true);

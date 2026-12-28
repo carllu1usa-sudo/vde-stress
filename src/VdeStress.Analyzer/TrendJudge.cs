@@ -14,8 +14,12 @@ namespace VdeStress.Analyzer
         public const double ShortRunGrowthFloorMiB = 4.0;
         private const double MinSpanFor24hProjectionS = 3600.0;
 
+        /// <summary>A live process never has zero private bytes, so zero means the counter could not be read.</summary>
+        public const string NoMemoryData = "没有采到内存数据。";
+
         public static string WhyNotEvaluated(AnalysisSummary s, StressConfig cfg)
         {
+            if (s.SteadyMaxPrivateMiB <= 0) return NoMemoryData;
             if (s.ValidTroughWindows >= cfg.TrendMinWindows && s.SteadySpanSeconds >= cfg.TrendMinSpanSeconds) return "";
             return $"预热后只有 {FormatSpan(s.SteadySpanSeconds)}、{s.ValidTroughWindows} 个有效窗口（至少需要 {FormatSpan(cfg.TrendMinSpanSeconds)}、{cfg.TrendMinWindows} 个），不足以计算可信的增长速度。";
         }

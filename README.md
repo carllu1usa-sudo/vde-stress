@@ -16,8 +16,8 @@
 - **独立 1 Hz 外部采样与看门狗：** 共享内存 MMF 同步、进程树归集、防 PID 复用、后台非阻塞采集整机 CPU/竞争进程/CPU 频率/硬缺页/GPU 显存；支持单轮超时、停滞、内存硬上限与低磁盘保护，强杀前自动抓取 MiniDump 并解码原生崩溃退出码（如 `0xC0000005`）。
 - **自相关稳健统计与离线复算：** 剔除冷加载期、5 分钟滚动谷底（R-7 线性分位）、Newey-West HAC 95% CI + Theil-Sen 复核、相对分布慢态识别、支持离线调整容差与异常严格度重出报告。
 - **现代化桌面界面与专业报告：**
-  - 基于开源 **WPF-UI 4.3.0**（Windows 11 Fluent Design，MIT）构建的图形工作台（`VdeStress.Gui.exe`），支持拖拽 `.tolb`、三模式卡片与 6 档时长一键快选、浅色/深色主题切换、实时内存曲线图与历史报告中心。
-  - 类 **dotMemory** 风格的单文件离线交互 HTML 报告（左侧导航、Canvas 悬浮十字准星、快照对比条、内存构成比例条、可搜索对象/调用栈展开树、白话名词词典）。
+  - 图形工作台（`VdeStress.Gui.exe`，基于 WPF-UI 4.3.0）：选工程、选目的、选时长，开始前说明这个时长能回答什么。全程内存曲线、结论和下一步都在窗口里；关掉窗口压测照常进行，重开后自动接上。
+  - 单文件离线 HTML 报告：先给结论和下一步，再给证据。
 
 ---
 
@@ -30,14 +30,15 @@ vde-stress-tool/
 ├── run-verification.ps1           # 一键运行 Mock SUT 7项验收 + 真实 VDE 示例验证
 ├── configs/                       # 5小时正式 / 40分钟模式B / 模式C 二分配置模板
 ├── docs/                          # 需求规格说明书 (v1.2) 与 VDE 测试工程总方案 (v2.0)
+├── tests/VdeStress.Tests/         # 判定与安全逻辑的单元测试，Linux / Windows 均可运行
 └── src/
     ├── VdeStress.Common/          # 共享模型、退出码、Win32 原生封装、JobObject、MMF
     ├── VdeStress.Attribution/     # ClrMD 托管差分、VirtualQueryEx/句柄、ETW (xperf)
-    ├── VdeStress.Analyzer/        # HAC/Theil-Sen 离线分析引擎、dotMemory 风格 HTML 报告
+    ├── VdeStress.Analyzer/        # HAC/Theil-Sen 离线分析引擎、HTML / Markdown 报告
     ├── VdeStress.Host/            # 独立 64MB STA 宿主（真实 VDE 适配器 + 16 节点 Mock）
     ├── VdeStress.Sampler/         # 独立 1Hz 外部采样器与 MiniDump 看门狗
     ├── VdeStress.Cli/             # CLI 控制端、模式 C 二分引擎、Mock 7 项验证套件
-    ├── VdeStress.Gui/             # WPF-UI 4.3.0 Windows 11 Fluent 图形工作台
+    ├── VdeStress.Gui/             # WPF 图形工作台
     └── VdeStress.MockNative/      # MSVC x64 原生 C++ 模拟泄漏/崩溃/卡死 DLL
 ```
 
@@ -54,6 +55,12 @@ vde-stress-tool/
 ```powershell
 # 一键编译并打包至 dist/
 powershell -ExecutionPolicy Bypass -File .\build.ps1
+
+# 单元测试（需要 .NET 8 SDK，不需要 VDE、管理员权限或 Windows）
+dotnet test tests/VdeStress.Tests
+
+# 界面截图：用示例数据渲染每个页面的浅色和深色版本
+.\dist\VdeStress.Gui.exe --capture-preview .\runs\gui
 ```
 
 ---
@@ -84,5 +91,15 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 .\dist\vde-stress.exe analyze --run-dir .\runs\<run-folder> --tolerance 0.01
 ```
 
+### 结论怎么读
+| 状态 | 含义 |
+|---|---|
+| 正常 | 增长速度的 95% 区间整体低于允许值（默认 1 MiB/时，`--allowed-growth` 可改） |
+| 需关注 / 异常 | 区间整体高于允许值 |
+| 证据不足 | 区间跨过允许值：不能说在漏，也不能说没有。需要跑更久 |
+| 未评价 | 预热后不足 20 分钟或 12 个窗口，不对泄漏下结论 |
+
+1 分钟和 10 分钟的运行只能说明工程能不能稳定跑，**不能说明内存漏不漏**。这时退出码可能是 `0`；CI 里要把“未评价”当作不通过，请加 `--fail-on-warn`。
+
 ### CLI 退出码约定
-`0`=全绿通过 (`PASS`) | `1`=黄灯关注 (`WARN`) | `2`=红灯失败 (`FAIL`) | `3`=预检阻断 (`PREFLIGHT_ERROR`) | `4`=用户优雅停止 (`USER_ABORTED`) | `5`=看门狗强杀 (`WATCHDOG_KILLED`) | `10`=归因完成 (`DIAG_COMPLETED`) | `11`=部分归因 (`DIAG_PARTIAL`)
+`0`=通过 (`PASS`) | `1`=需关注或证据不足 (`WARN`) | `2`=红灯失败 (`FAIL`) | `3`=预检阻断 (`PREFLIGHT_ERROR`) | `4`=用户优雅停止 (`USER_ABORTED`) | `5`=看门狗强杀 (`WATCHDOG_KILLED`) | `10`=归因完成 (`DIAG_COMPLETED`) | `11`=部分归因 (`DIAG_PARTIAL`)

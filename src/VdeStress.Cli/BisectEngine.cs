@@ -50,7 +50,7 @@ namespace VdeStress.Cli
             string sessionDir = Path.Combine(outRoot, $"{ts}_bis_{shortLabel}");
             string attrDir = Path.Combine(sessionDir, "attribution");
             Directory.CreateDirectory(attrDir);
-            Console.WriteLine($"[会话] {sessionDir}");
+            if (!quiet) Console.WriteLine($"[会话] {sessionDir}");
 
             // Step 0: Preflight to extract full tool tree and dependency DAG
             if (!quiet) Console.WriteLine($"[模式C] 第 0 步：正在只读解析工程工具树与依赖连线（每步时长 {baseConfig.BisectStepSeconds}s，预热 {baseConfig.BisectWarmupSeconds}s）...");

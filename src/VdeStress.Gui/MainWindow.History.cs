@@ -44,19 +44,23 @@ namespace VdeStress.Gui
             if (!Directory.Exists(root)) return list;
             var files = new DirectoryInfo(root).GetDirectories()
                 .Select(d => new FileInfo(Path.Combine(d.FullName, "analysis", "summary.json")))
-                .Where(f => f.Exists).OrderByDescending(f => f.LastWriteTimeUtc).Take(100);
+                .Where(f => f.Exists).OrderByDescending(f => StartedAt(f.Directory.Parent)).Take(100);
             foreach (var f in files)
             {
                 try
                 {
                     var s = Utilities.FromJson<AnalysisSummary>(File.ReadAllText(f.FullName, Encoding.UTF8));
-                    DateTime when = DateTime.TryParse(s.GeneratedUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var t) ? t.ToLocalTime() : f.LastWriteTime;
-                    list.Add(new HistoryItem { Dir = f.Directory.Parent.FullName, When = when, S = s });
+                    list.Add(new HistoryItem { Dir = f.Directory.Parent.FullName, When = StartedAt(f.Directory.Parent), S = s });
                 }
                 catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is JsonException) { } // unreadable result: leave it out of the list
             }
             return list;
         }
+
+        // Not the time of the report: re-analysing an old run must not move it to the top.
+        private static DateTime StartedAt(DirectoryInfo dir) =>
+            dir.Name.Length >= 15 && DateTime.TryParseExact(dir.Name.Substring(0, 15), "yyyyMMdd_HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var t)
+                ? t : dir.CreationTime;
 
         private FrameworkElement HistoryRow(HistoryItem it)
         {
@@ -122,7 +126,7 @@ namespace VdeStress.Gui
             catch (Exception ex) { problem = "重新分析失败：" + ex.Message; }
             RefreshHistory();
             if (problem.Length > 0)
-                await new Wpf.Ui.Controls.MessageBox { Title = "重新分析", Content = problem, CloseButtonText = "知道了", Owner = this }.ShowDialogAsync();
+                await new Wpf.Ui.Controls.MessageBox { Title = "重新分析", Content = new TextBlock { Text = problem, TextWrapping = TextWrapping.Wrap }, CloseButtonText = "知道了", Owner = this }.ShowDialogAsync();
         }
 
         private void BtnOpenRoot_Click(object sender, RoutedEventArgs e) => Open(_cfg.OutputRoot);

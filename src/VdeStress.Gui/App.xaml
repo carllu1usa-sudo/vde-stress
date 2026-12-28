@@ -32,6 +32,8 @@
 
             <!-- Page tabs -->
             <Style x:Key="TabStyle" TargetType="{x:Type RadioButton}">
+                <Setter Property="FocusVisualStyle" Value="{DynamicResource DefaultControlFocusVisualStyle}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
                 <Setter Property="GroupName" Value="Tabs" />
                 <Setter Property="Cursor" Value="Hand" />
                 <Setter Property="Margin" Value="0,0,26,0" />
@@ -60,6 +62,8 @@
 
             <!-- One row of a single-choice list -->
             <Style x:Key="OptionStyle" TargetType="{x:Type RadioButton}">
+                <Setter Property="FocusVisualStyle" Value="{DynamicResource DefaultControlFocusVisualStyle}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
                 <Setter Property="Cursor" Value="Hand" />
                 <Setter Property="Template">
                     <Setter.Value>
@@ -90,6 +94,8 @@
 
             <!-- Duration choices -->
             <Style x:Key="ChoiceStyle" TargetType="{x:Type RadioButton}">
+                <Setter Property="FocusVisualStyle" Value="{DynamicResource DefaultControlFocusVisualStyle}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
                 <Setter Property="GroupName" Value="Durations" />
                 <Setter Property="Cursor" Value="Hand" />
                 <Setter Property="Margin" Value="0,0,8,8" />

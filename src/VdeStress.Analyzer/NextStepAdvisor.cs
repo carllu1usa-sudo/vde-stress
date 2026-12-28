@@ -12,8 +12,8 @@ namespace VdeStress.Analyzer
         {
             var steps = new List<NextStep>();
             string trend = Status(s, "内存增长趋势");
-            bool interrupted = s.FinalState == "Failed" || s.FinalState == "WatchdogKilled" || s.TotalRuns == 0;
-            if (interrupted) return steps; // fix the crash or hang first; a longer run answers nothing
+            bool interrupted = s.FinalState == "Failed" || s.FinalState == "WatchdogKilled" || s.TotalRuns == 0 || s.SteadyMaxPrivateMiB <= 0;
+            if (interrupted) return steps; // fix the crash, hang or missing counter first; a longer run answers nothing
 
             if (s.IsFormalAcceptanceEligible && (trend == VerdictStatus.Inconclusive || trend == VerdictStatus.NotEvaluated))
             {

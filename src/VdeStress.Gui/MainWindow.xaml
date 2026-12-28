@@ -31,7 +31,7 @@
         </Border>
 
         <!-- ============ 测试：准备 ============ -->
-        <ScrollViewer x:Name="PageSetup" Grid.Row="2" VerticalScrollBarVisibility="Auto">
+        <ScrollViewer Focusable="False" x:Name="PageSetup" Grid.Row="2" VerticalScrollBarVisibility="Auto">
             <StackPanel MaxWidth="780" Margin="32,26,32,30">
                 <TextBlock Style="{StaticResource Heading}" Text="工程" />
                 <Grid>
@@ -105,7 +105,7 @@
         </ScrollViewer>
 
         <!-- ============ 测试：运行与结果 ============ -->
-        <ScrollViewer x:Name="PageLive" Grid.Row="2" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <ScrollViewer Focusable="False" x:Name="PageLive" Grid.Row="2" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
             <StackPanel MaxWidth="1000" Margin="32,24,32,30">
                 <TextBlock x:Name="TxtRunTitle" Style="{StaticResource Muted}" />
                 <DockPanel Margin="0,6,0,0">
@@ -161,13 +161,13 @@
                 <ui:Button DockPanel.Dock="Right" Content="打开结果文件夹" Click="BtnOpenRoot_Click" />
                 <TextBlock x:Name="TxtHistoryInfo" Style="{StaticResource Muted}" VerticalAlignment="Center" />
             </DockPanel>
-            <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <ScrollViewer Focusable="False" VerticalScrollBarVisibility="Auto">
                 <StackPanel x:Name="PanelHistory" Margin="0,0,14,24" />
             </ScrollViewer>
         </DockPanel>
 
         <!-- ============ 设置 ============ -->
-        <ScrollViewer x:Name="PageSettings" Grid.Row="2" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <ScrollViewer Focusable="False" x:Name="PageSettings" Grid.Row="2" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
             <StackPanel x:Name="PanelSettings" MaxWidth="780" Margin="32,24,32,30" />
         </ScrollViewer>
     </Grid>

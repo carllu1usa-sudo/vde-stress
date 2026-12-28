@@ -137,7 +137,7 @@ namespace VdeStress.Gui
             _series.Clear();
             _csvCols = null;
             _runStartT = double.NaN;
-            Chart.WarmupEnd = double.NaN;
+            Chart.WarmupEnd = Chart.RunStart = double.NaN;
             Chart.InvalidateVisual();
         }
 
@@ -153,8 +153,8 @@ namespace VdeStress.Gui
             BtnStop.Content = "停止";
             BtnForce.Visibility = Visibility.Collapsed;
             BtnNew.Visibility = Show(!running);
-            BtnFolder.Visibility = Show(!running && Directory.Exists(_shown?.RunDir ?? ""));
-            BtnReport.Visibility = Show(!running && File.Exists(ReportPath(_shown?.RunDir)));
+            BtnFolder.Visibility = Show(!running && (_preview || Directory.Exists(_shown?.RunDir ?? "")));
+            BtnReport.Visibility = Show(!running && (_preview || File.Exists(ReportPath(_shown?.RunDir))));
             ExpLog.IsExpanded = self;
         }
 
@@ -303,7 +303,7 @@ namespace VdeStress.Gui
                 double t = D("elapsed_s");
                 if (double.IsNaN(_runStartT) && D("iteration") >= 1)
                 {
-                    _runStartT = t;
+                    _runStartT = Chart.RunStart = t;
                     Chart.WarmupEnd = t + _run.Length.WarmupSeconds;
                 }
                 added |= _series.Add(t, D("private_bytes") / 1048576.0, D("working_set_bytes") / 1048576.0);

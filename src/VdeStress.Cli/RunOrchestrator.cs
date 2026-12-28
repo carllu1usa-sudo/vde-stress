@@ -112,7 +112,7 @@ namespace VdeStress.Cli
             if (config.TargetKind.Equals("vde", StringComparison.OrdinalIgnoreCase))
             {
                 if (string.IsNullOrWhiteSpace(env.VdeRoot) || !Directory.Exists(env.VdeRoot))
-                    pre.BlockingErrors.Add("未找到 VDE 安装根目录，请设置 VdeRoot 或 INSWORKS_VDEROOT。");
+                    pre.BlockingErrors.Add("找不到 VDE 安装目录。请在界面的“设置”里填写，或用 --vde-root 指定。");
                 if (string.IsNullOrWhiteSpace(config.ProjectPath) || !File.Exists(config.ProjectPath))
                     pre.BlockingErrors.Add($"工程文件不存在: {config.ProjectPath}");
             }
@@ -214,7 +214,7 @@ namespace VdeStress.Cli
             string attrDir = Path.Combine(runDir, "attribution");
             Directory.CreateDirectory(logsDir);
             Directory.CreateDirectory(attrDir);
-            if (!skipPreflight) Console.WriteLine($"[会话] {runDir}"); // the workbench locates the live run by this line
+            if (!quiet && !skipPreflight) Console.WriteLine($"[会话] {runDir}"); // the workbench locates the live run by this line
 
             try
             {
