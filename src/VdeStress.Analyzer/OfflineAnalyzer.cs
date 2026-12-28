@@ -924,21 +924,7 @@ namespace VdeStress.Analyzer
                 case "内存增长趋势": return s.AttributionLayers?.Breakdown?.Bucket6_HandleDelta >= 50 ? "系统资源在持续增长" : "内存在持续增长";
                 case "速度与阶段慢态": return "算法变慢";
                 case "结果一致性": return "算法结果前后不一致";
-                default: return FriendlyDimension(dim);
-            }
-        }
-
-        public static string FriendlyDimension(string dim)
-        {
-            switch (dim)
-            {
-                case "稳定性": return "运行稳定性";
-                case "内存安全水位": return "内存峰值";
-                case "内存增长趋势": return "内存是否泄漏";
-                case "内存增长归因": return "增长来源";
-                case "速度与阶段慢态": return "算法耗时";
-                case "结果一致性": return "算法结果";
-                default: return dim;
+                default: return VerdictNames.For(dim);
             }
         }
 

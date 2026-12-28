@@ -10,37 +10,47 @@
                 <ui:ControlsDictionary />
             </ResourceDictionary.MergedDictionaries>
 
-            <FontFamily x:Key="AppFont">Microsoft YaHei UI, Segoe UI</FontFamily>
-            <FontFamily x:Key="MonoFont">Cascadia Mono, Consolas</FontFamily>
+            <FontFamily x:Key="AppFont">Segoe UI, Microsoft YaHei UI</FontFamily>
+            <FontFamily x:Key="MonoFont">Cascadia Mono, Consolas, Microsoft YaHei UI</FontFamily>
+
+            <!-- PageBrush, LineBrush, SelectedBrush, SeriesBrush, SeriesAltBrush and the St* status brushes are set by Theme.Apply -->
 
             <Style TargetType="{x:Type TextBlock}">
                 <Setter Property="FontFamily" Value="{StaticResource AppFont}" />
+                <Setter Property="FontSize" Value="14" />
+            </Style>
+            <Style x:Key="Muted" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource {x:Type TextBlock}}">
+                <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+                <Setter Property="FontSize" Value="13" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+            </Style>
+            <Style x:Key="Heading" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource {x:Type TextBlock}}">
+                <Setter Property="FontSize" Value="15" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Margin" Value="0,0,0,8" />
             </Style>
 
-            <!-- Sidebar Navigation Pill Style -->
-            <Style x:Key="NavButtonStyle" TargetType="{x:Type Button}">
-                <Setter Property="Background" Value="Transparent" />
-                <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
-                <Setter Property="BorderThickness" Value="0" />
-                <Setter Property="HorizontalContentAlignment" Value="Left" />
-                <Setter Property="Padding" Value="12,10" />
-                <Setter Property="Margin" Value="0,2" />
+            <!-- Page tabs -->
+            <Style x:Key="TabStyle" TargetType="{x:Type RadioButton}">
+                <Setter Property="GroupName" Value="Tabs" />
                 <Setter Property="Cursor" Value="Hand" />
-                <Setter Property="FontFamily" Value="{StaticResource AppFont}" />
-                <Setter Property="FontSize" Value="13.5" />
+                <Setter Property="Margin" Value="0,0,26,0" />
                 <Setter Property="Template">
                     <Setter.Value>
-                        <ControlTemplate TargetType="{x:Type Button}">
-                            <Border x:Name="Bd"
-                                    Background="{TemplateBinding Background}"
-                                    CornerRadius="7"
-                                    Padding="{TemplateBinding Padding}">
-                                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                                  VerticalAlignment="Center" />
-                            </Border>
+                        <ControlTemplate TargetType="{x:Type RadioButton}">
+                            <Grid Background="Transparent">
+                                <TextBlock x:Name="Txt" Text="{TemplateBinding Content}" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                <Rectangle x:Name="Bar" Height="2" VerticalAlignment="Bottom" Fill="{DynamicResource TextFillColorPrimaryBrush}" Visibility="Hidden" />
+                            </Grid>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+                                    <Setter TargetName="Txt" Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+                                </Trigger>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter TargetName="Txt" Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+                                    <Setter TargetName="Txt" Property="FontWeight" Value="SemiBold" />
+                                    <Setter TargetName="Bar" Property="Visibility" Value="Visible" />
                                 </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
@@ -48,23 +58,60 @@
                 </Setter>
             </Style>
 
-            <!-- Mode Selector Card Border Style -->
-            <Style x:Key="ModeCardBorderStyle" TargetType="{x:Type Border}">
-                <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}" />
-                <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
-                <Setter Property="BorderThickness" Value="1.5" />
-                <Setter Property="CornerRadius" Value="10" />
-                <Setter Property="Padding" Value="14,12" />
+            <!-- One row of a single-choice list -->
+            <Style x:Key="OptionStyle" TargetType="{x:Type RadioButton}">
                 <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="{x:Type RadioButton}">
+                            <Border x:Name="Bd" Background="Transparent" Padding="16,12" BorderBrush="{DynamicResource LineBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                                <DockPanel>
+                                    <Grid Width="18" Height="18" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,2,13,0">
+                                        <Ellipse x:Name="Ring" Stroke="{DynamicResource TextFillColorSecondaryBrush}" StrokeThickness="1.4" />
+                                        <Ellipse x:Name="Dot" Margin="0" Stroke="{DynamicResource AccentFillColorDefaultBrush}" StrokeThickness="5" Visibility="Hidden" />
+                                    </Grid>
+                                    <ContentPresenter />
+                                </DockPanel>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+                                </Trigger>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SelectedBrush}" />
+                                    <Setter TargetName="Dot" Property="Visibility" Value="Visible" />
+                                    <Setter TargetName="Ring" Property="Visibility" Value="Hidden" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
             </Style>
 
-            <!-- KPI Card Border Style -->
-            <Style x:Key="KpiCardStyle" TargetType="{x:Type Border}">
-                <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}" />
-                <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
-                <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="CornerRadius" Value="10" />
-                <Setter Property="Padding" Value="14,12" />
+            <!-- Duration choices -->
+            <Style x:Key="ChoiceStyle" TargetType="{x:Type RadioButton}">
+                <Setter Property="GroupName" Value="Durations" />
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="Margin" Value="0,0,8,8" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="{x:Type RadioButton}">
+                            <Border x:Name="Bd" Background="Transparent" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="5" Padding="15,7">
+                                <TextBlock x:Name="Txt" Text="{TemplateBinding Content}" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+                                </Trigger>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SelectedBrush}" />
+                                    <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+                                    <Setter TargetName="Txt" Property="FontWeight" Value="SemiBold" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
             </Style>
         </ResourceDictionary>
     </Application.Resources>

@@ -2,675 +2,173 @@
                  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-                 Title="VDE 算法压测与内存分析工作台 v1.2"
-                 Width="1240" Height="840"
-                 MinWidth="1060" MinHeight="740"
+                 xmlns:local="clr-namespace:VdeStress.Gui"
+                 Title="VDE 压测"
+                 Width="1120" Height="840" MinWidth="820" MinHeight="600"
                  WindowStartupLocation="CenterScreen"
                  ExtendsContentIntoTitleBar="True"
-                 WindowBackdropType="Mica"
+                 WindowBackdropType="None"
                  WindowCornerPreference="Round"
-                 AllowDrop="True"
-                 Drop="OnWindowDrop"
-                 DragOver="OnWindowDragOver">
-
-    <Grid>
+                 Background="{DynamicResource PageBrush}"
+                 AllowDrop="True" Drop="OnWindowDrop" DragOver="OnWindowDragOver">
+    <Grid Background="{DynamicResource PageBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="42" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- Seamless Windows 11 Fluent TitleBar -->
-        <ui:TitleBar x:Name="RootTitleBar"
-                     Grid.Row="0"
-                     Height="44"
-                     Title="VDE 算法压测与内存增长分析工作台">
-            <ui:TitleBar.Icon>
-                <ui:SymbolIcon Symbol="Pulse24" FontSize="18" Foreground="{DynamicResource SystemAccentColorPrimaryBrush}" />
-            </ui:TitleBar.Icon>
-            <ui:TitleBar.TrailingContent>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
-                    <ui:Badge x:Name="TitleAdminBadge" Appearance="Caution" Margin="0,0,8,0" Padding="9,3">
-                        <StackPanel Orientation="Horizontal">
-                            <ui:SymbolIcon x:Name="TitleAdminIcon" Symbol="ShieldKeyhole24" FontSize="13" Margin="0,0,5,0" />
-                            <TextBlock x:Name="TitleAdminText" Text="普通权限" FontSize="11.5" FontWeight="SemiBold" />
-                        </StackPanel>
-                    </ui:Badge>
-                    <ui:Button x:Name="BtnThemeToggle"
-                               Appearance="Transparent"
-                               Height="30" Padding="8,0"
-                               ToolTip="切换浅色 / 深色主题"
-                               Click="BtnThemeToggle_Click">
-                        <ui:SymbolIcon x:Name="ThemeIcon" Symbol="WeatherMoon24" FontSize="15" />
-                    </ui:Button>
-                </StackPanel>
-            </ui:TitleBar.TrailingContent>
-        </ui:TitleBar>
+        <ui:TitleBar Grid.Row="0" Height="40" Title="VDE 压测" />
 
-        <!-- Main Workspace Shell -->
-        <Grid Grid.Row="1">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="218" />
-                <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
+        <Border Grid.Row="1" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1">
+            <DockPanel Margin="32,0,22,0" LastChildFill="False">
+                <RadioButton x:Name="TabRun" DockPanel.Dock="Left" Style="{StaticResource TabStyle}" Content="测试" IsChecked="True" Checked="Tab_Checked" />
+                <RadioButton x:Name="TabHistory" DockPanel.Dock="Left" Style="{StaticResource TabStyle}" Content="历史" Checked="Tab_Checked" />
+                <RadioButton x:Name="TabSettings" DockPanel.Dock="Left" Style="{StaticResource TabStyle}" Content="设置" Checked="Tab_Checked" />
+                <ui:Button x:Name="BtnTheme" DockPanel.Dock="Right" Appearance="Transparent" BorderThickness="0" Padding="8,5" Click="BtnTheme_Click" VerticalAlignment="Center" />
+                <TextBlock x:Name="TxtAdmin" DockPanel.Dock="Right" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,10,0" />
+            </DockPanel>
+        </Border>
 
-            <!-- Left Navigation Sidebar -->
-            <Border Grid.Column="0"
-                    Background="{DynamicResource LayerOnMicaBaseAltFillColorDefaultBrush}"
-                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
-                    BorderThickness="0,1,1,0"
-                    Padding="12,14">
-                <DockPanel LastChildFill="False">
-                    <!-- Brand Summary -->
-                    <Border DockPanel.Dock="Top"
-                            Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
-                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
-                            BorderThickness="1"
-                            CornerRadius="9"
-                            Padding="12,10"
-                            Margin="0,0,0,14">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Border Width="30" Height="30" CornerRadius="7" Background="{DynamicResource SystemAccentColorPrimaryBrush}" Margin="0,0,10,0">
-                                <ui:SymbolIcon Symbol="DataArea24" FontSize="17" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <StackPanel VerticalAlignment="Center">
-                                <TextBlock Text="VDE Profiler" FontSize="13.5" FontWeight="Bold" />
-                                <TextBlock Text="v1.2 · 压测与归因" FontSize="11" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                            </StackPanel>
-                        </StackPanel>
-                    </Border>
-
-                    <!-- Primary Navigation Items -->
-                    <StackPanel DockPanel.Dock="Top">
-                        <TextBlock Text="工作区" FontSize="11" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" Margin="10,0,0,6" />
-
-                        <Button x:Name="NavRun" Style="{StaticResource NavButtonStyle}" Click="NavRun_Click">
-                            <StackPanel Orientation="Horizontal">
-                                <Border x:Name="NavRunBar" Width="3" Height="16" CornerRadius="2" Background="{DynamicResource SystemAccentColorPrimaryBrush}" Margin="0,0,9,0" />
-                                <ui:SymbolIcon Symbol="Gauge24" FontSize="17" Margin="0,0,10,0" />
-                                <TextBlock Text="压测工作台" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </Button>
-
-                        <Button x:Name="NavHistory" Style="{StaticResource NavButtonStyle}" Click="NavHistory_Click">
-                            <StackPanel Orientation="Horizontal">
-                                <Border x:Name="NavHistoryBar" Width="3" Height="16" CornerRadius="2" Background="Transparent" Margin="0,0,9,0" />
-                                <ui:SymbolIcon Symbol="History24" FontSize="17" Margin="0,0,10,0" />
-                                <TextBlock Text="历史报告中心" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </Button>
-
-                        <Button x:Name="NavSettings" Style="{StaticResource NavButtonStyle}" Click="NavSettings_Click">
-                            <StackPanel Orientation="Horizontal">
-                                <Border x:Name="NavSettingsBar" Width="3" Height="16" CornerRadius="2" Background="Transparent" Margin="0,0,9,0" />
-                                <ui:SymbolIcon Symbol="Settings24" FontSize="17" Margin="0,0,10,0" />
-                                <TextBlock Text="高级与安全设置" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </Button>
-                    </StackPanel>
-
-                    <!-- Bottom Utility Actions -->
-                    <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
-                        <Separator Margin="4,0,4,10" />
-                        <ui:Button x:Name="BtnElevateSidebar"
-                                   Appearance="Caution"
-                                   HorizontalAlignment="Stretch"
-                                   Height="34"
-                                   Margin="0,0,0,8"
-                                   Icon="{ui:SymbolIcon ShieldKeyhole24}"
-                                   Content="以管理员重启"
-                                   ToolTip="解锁 C++ 底层 ETW Heap + VirtualAlloc 精确调用栈追踪"
-                                   Click="BtnElevate_Click" />
-
-                        <ui:Button x:Name="BtnMockSelfTest"
-                                   Appearance="Secondary"
-                                   HorizontalAlignment="Stretch"
-                                   Height="34"
-                                   Margin="0,0,0,6"
-                                   Icon="{ui:SymbolIcon Beaker24}"
-                                   Content="运行 Mock 7 项自检"
-                                   ToolTip="一键验证托管泄漏、Heap/VirtualAlloc泄漏、句柄泄漏、看门狗强杀与工具二分功能"
-                                   Click="BtnMockSelfTest_Click" />
-
-                        <TextBlock x:Name="SidebarFooterText"
-                                   Text="支持拖拽 .tolb 到窗口加载"
-                                   FontSize="11"
-                                   HorizontalAlignment="Center"
-                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}"
-                                   Margin="0,4,0,0" />
-                    </StackPanel>
-                </DockPanel>
-            </Border>
-
-            <!-- Right Main Content Area -->
-            <Border Grid.Column="1"
-                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
-                    BorderThickness="0,1,0,0">
+        <!-- ============ 测试：准备 ============ -->
+        <ScrollViewer x:Name="PageSetup" Grid.Row="2" VerticalScrollBarVisibility="Auto">
+            <StackPanel MaxWidth="780" Margin="32,26,32,30">
+                <TextBlock Style="{StaticResource Heading}" Text="工程" />
                 <Grid>
-                    <!-- ==================== TAB 1: 压测工作台 ==================== -->
-                    <ScrollViewer x:Name="PageRun"
-                                  VerticalScrollBarVisibility="Auto"
-                                  HorizontalScrollBarVisibility="Disabled"
-                                  Padding="22,16,22,20">
-                        <StackPanel>
-                            <!-- Section 1: Project Selection Card -->
-                            <Border Style="{StaticResource KpiCardStyle}" Margin="0,0,0,12">
-                                <Grid>
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="Auto" />
-                                    </Grid.RowDefinitions>
-                                    <Grid Grid.Row="0" Margin="0,0,0,9">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                            <ui:SymbolIcon Symbol="DocumentData24" FontSize="17" Foreground="{DynamicResource SystemAccentColorPrimaryBrush}" Margin="0,0,8,0" />
-                                            <TextBlock Text="被测视觉工程（.tolb）" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                            <ui:Badge x:Name="BadgeFileSize" Appearance="Info" Margin="10,0,0,0" Padding="7,2" Visibility="Collapsed">
-                                                <TextBlock x:Name="TxtFileSize" Text="" FontSize="11" FontWeight="SemiBold" />
-                                            </ui:Badge>
-                                        </StackPanel>
-                                        <TextBlock Grid.Column="1"
-                                                   Text="母本只读保护 · 运行前后自动 SHA-256 防篡改校验"
-                                                   FontSize="11.5"
-                                                   VerticalAlignment="Center"
-                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                    </Grid>
-
-                                    <Grid Grid.Row="1">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <ui:TextBox x:Name="TxtProjectPath"
-                                                    Grid.Column="0"
-                                                    Height="36"
-                                                    VerticalContentAlignment="Center"
-                                                    FontSize="13"
-                                                    PlaceholderText="选择或直接拖入 InsWorks VDE .tolb 工程文件..."
-                                                    TextChanged="TxtProjectPath_TextChanged" />
-                                        <ui:Button Grid.Column="1"
-                                                   Margin="8,0,0,0"
-                                                   Height="36"
-                                                   Appearance="Secondary"
-                                                   Icon="{ui:SymbolIcon FolderOpen24}"
-                                                   Content="选择工程"
-                                                   Click="BtnBrowseProject_Click" />
-                                        <ui:Button x:Name="BtnPreflight"
-                                                   Grid.Column="2"
-                                                   Margin="8,0,0,0"
-                                                   Height="36"
-                                                   Appearance="Secondary"
-                                                   Icon="{ui:SymbolIcon ShieldCheckmark24}"
-                                                   Content="只读预检"
-                                                   Click="BtnPreflight_Click" />
-                                    </Grid>
-                                </Grid>
-                            </Border>
-
-                            <!-- Section 2: Mode Selector (3 Fluent Cards) -->
-                            <TextBlock Text="第一步 · 选择测试目的" FontSize="12.5" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="2,0,0,7" />
-                            <Grid Margin="0,0,0,12">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="12" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="12" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-
-                                <!-- Card A: Formal -->
-                                <Border x:Name="CardModeRun" Grid.Column="0" Style="{StaticResource ModeCardBorderStyle}" MouseLeftButtonUp="CardModeRun_Click">
-                                    <StackPanel>
-                                        <Grid Margin="0,0,0,6">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                                <ui:SymbolIcon Symbol="Pulse24" FontSize="19" Foreground="{DynamicResource SystemAccentColorPrimaryBrush}" Margin="0,0,7,0" />
-                                                <TextBlock Text="标准连续压测" FontSize="14" FontWeight="Bold" VerticalAlignment="Center" />
-                                            </StackPanel>
-                                            <Border Grid.Column="1" CornerRadius="10" Background="#DCFCE7" Padding="8,2" VerticalAlignment="Center">
-                                                <TextBlock Text="推荐长跑" FontSize="10.5" FontWeight="SemiBold" Foreground="#166534" />
-                                            </Border>
-                                        </Grid>
-                                        <TextBlock Text="零干扰连跑 1~8 小时，测稳定性、耗时与内存趋势；结束自动拆解 C# 与 C++ 内存构成。"
-                                                   TextWrapping="Wrap" FontSize="11.8" LineHeight="17"
-                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                    </StackPanel>
-                                </Border>
-
-                                <!-- Card B: Diagnose -->
-                                <Border x:Name="CardModeDiagnose" Grid.Column="2" Style="{StaticResource ModeCardBorderStyle}" MouseLeftButtonUp="CardModeDiagnose_Click">
-                                    <StackPanel>
-                                        <Grid Margin="0,0,0,6">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                                <ui:SymbolIcon Symbol="SlideSearch24" FontSize="19" Foreground="#7C3AED" Margin="0,0,7,0" />
-                                                <TextBlock Text="深度根因追因" FontSize="14" FontWeight="Bold" VerticalAlignment="Center" />
-                                            </StackPanel>
-                                            <Border Grid.Column="1" CornerRadius="10" Background="#EDE9FE" Padding="8,2" VerticalAlignment="Center">
-                                                <TextBlock Text="查类 / DLL" FontSize="10.5" FontWeight="SemiBold" Foreground="#5B21B6" />
-                                            </Border>
-                                        </Grid>
-                                        <TextBlock Text="发现涨内存后跑 10~40 分钟，通过 ClrMD + ETW 定位具体哪个 C# 类或 C++ DLL 调用链没释放。"
-                                                   TextWrapping="Wrap" FontSize="11.8" LineHeight="17"
-                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                    </StackPanel>
-                                </Border>
-
-                                <!-- Card C: Bisect -->
-                                <Border x:Name="CardModeBisect" Grid.Column="4" Style="{StaticResource ModeCardBorderStyle}" MouseLeftButtonUp="CardModeBisect_Click">
-                                    <StackPanel>
-                                        <Grid Margin="0,0,0,6">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                                <ui:SymbolIcon Symbol="BranchFork24" FontSize="19" Foreground="#0D9488" Margin="0,0,7,0" />
-                                                <TextBlock Text="视觉工具定位" FontSize="14" FontWeight="Bold" VerticalAlignment="Center" />
-                                            </StackPanel>
-                                            <Border Grid.Column="1" CornerRadius="10" Background="#CCFBF1" Padding="8,2" VerticalAlignment="Center">
-                                                <TextBlock Text="自动二分" FontSize="10.5" FontWeight="SemiBold" Foreground="#115E59" />
-                                            </Border>
-                                        </Grid>
-                                        <TextBlock Text="工程含上百工具时使用：在副本上保留上下游依赖自动二分，直接锁定具体哪几个工具泄漏。"
-                                                   TextWrapping="Wrap" FontSize="11.8" LineHeight="17"
-                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                    </StackPanel>
-                                </Border>
-                            </Grid>
-
-                            <!-- Section 3: Quick Duration Selector + Primary Actions -->
-                            <Border Style="{StaticResource KpiCardStyle}" Margin="0,0,0,12">
-                                <StackPanel>
-                                    <Grid Margin="0,0,0,9">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                            <ui:SymbolIcon Symbol="Timer24" FontSize="17" Foreground="{DynamicResource SystemAccentColorPrimaryBrush}" Margin="0,0,8,0" />
-                                            <TextBlock Text="第二步 · 一键快选时长" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                        <TextBlock x:Name="TxtSchemeSummary"
-                                                   Grid.Column="1"
-                                                   FontSize="12"
-                                                   VerticalAlignment="Center"
-                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                    </Grid>
-
-                                    <WrapPanel x:Name="DurationChipPanel" Margin="0,0,0,10">
-                                        <ui:Button x:Name="Chip1m"  Tag="60,10,10"       Content="1 分钟冒烟"  Height="32" Margin="0,0,8,4" Padding="14,0" Click="DurationChip_Click" />
-                                        <ui:Button x:Name="Chip10m" Tag="600,120,60"     Content="10 分钟试跑" Height="32" Margin="0,0,8,4" Padding="14,0" Click="DurationChip_Click" />
-                                        <ui:Button x:Name="Chip30m" Tag="1800,180,120"   Content="30 分钟排查" Height="32" Margin="0,0,8,4" Padding="14,0" Click="DurationChip_Click" />
-                                        <ui:Button x:Name="Chip1h"  Tag="3600,600,180"   Content="1 小时测试"  Height="32" Margin="0,0,8,4" Padding="14,0" Click="DurationChip_Click" />
-                                        <ui:Button x:Name="Chip5h"  Tag="18000,1200,300" Content="5 小时标准"  Height="32" Margin="0,0,8,4" Padding="14,0" Click="DurationChip_Click" />
-                                        <ui:Button x:Name="Chip8h"  Tag="28800,1200,300" Content="8 小时通宵"  Height="32" Margin="0,0,8,4" Padding="14,0" Click="DurationChip_Click" />
-                                    </WrapPanel>
-
-                                    <!-- Smart Guardrail InfoBar -->
-                                    <ui:InfoBar x:Name="GuardInfoBar"
-                                                IsOpen="False"
-                                                IsClosable="False"
-                                                Severity="Warning"
-                                                Margin="0,0,0,10" />
-
-                                    <!-- Main Action Bar -->
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-
-                                        <ui:Button x:Name="BtnStart"
-                                                   Grid.Column="0"
-                                                   Appearance="Primary"
-                                                   Height="36" Padding="20,0"
-                                                   FontWeight="SemiBold"
-                                                   Icon="{ui:SymbolIcon Play24}"
-                                                   Content="开始测试"
-                                                   Click="BtnStart_Click" />
-
-                                        <ui:Button x:Name="BtnStop"
-                                                   Grid.Column="1"
-                                                   Margin="10,0,0,0"
-                                                   Appearance="Danger"
-                                                   Height="36" Padding="16,0"
-                                                   IsEnabled="False"
-                                                   Icon="{ui:SymbolIcon Stop24}"
-                                                   Content="优雅停止"
-                                                   ToolTip="等待当前一轮正常结束后再自动拆账并生成报告"
-                                                   Click="BtnStop_Click" />
-
-                                        <ui:Button x:Name="BtnOpenReport"
-                                                   Grid.Column="3"
-                                                   Margin="10,0,0,0"
-                                                   Appearance="Success"
-                                                   Height="36" Padding="16,0"
-                                                   IsEnabled="False"
-                                                   Icon="{ui:SymbolIcon ChartMultiple24}"
-                                                   Content="打开专业 HTML 报告"
-                                                   Click="BtnOpenReport_Click" />
-
-                                        <ui:Button x:Name="BtnOpenFolder"
-                                                   Grid.Column="4"
-                                                   Margin="8,0,0,0"
-                                                   Appearance="Secondary"
-                                                   Height="36" Padding="14,0"
-                                                   Icon="{ui:SymbolIcon FolderOpen24}"
-                                                   Content="结果目录"
-                                                   Click="BtnOpenFolder_Click" />
-                                    </Grid>
-                                </StackPanel>
-                            </Border>
-
-                            <!-- Section 4: Live KPI Cards -->
-                            <Grid Margin="0,0,0,12">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="12" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="12" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="12" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-
-                                <Border Grid.Column="0" Style="{StaticResource KpiCardStyle}" Padding="14,10">
-                                    <StackPanel>
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <TextBlock Grid.Column="0" Text="运行状态" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                            <ui:ProgressRing x:Name="RunSpinner" Grid.Column="1" Width="15" Height="15" IsIndeterminate="True" Visibility="Collapsed" />
-                                        </Grid>
-                                        <TextBlock x:Name="KpiStateVal" Text="待机就绪" FontSize="17.5" FontWeight="Bold" Margin="0,3,0,4" />
-                                        <ProgressBar x:Name="RunProgressBar" Height="4" Minimum="0" Maximum="100" Value="0" Margin="0,0,0,4" />
-                                        <TextBlock x:Name="KpiStateSub" Text="配置完成后点击开始" FontSize="11.5" Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
-                                    </StackPanel>
-                                </Border>
-
-                                <Border Grid.Column="2" Style="{StaticResource KpiCardStyle}" Padding="14,10">
-                                    <StackPanel>
-                                        <TextBlock Text="已完成轮次" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                        <TextBlock x:Name="KpiIterVal" Text="0 轮" FontSize="19" FontWeight="Bold" Margin="0,3,0,5" />
-                                        <TextBlock x:Name="KpiIterSub" Text="最近单轮耗时：-- ms" FontSize="11.5" Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
-                                    </StackPanel>
-                                </Border>
-
-                                <Border Grid.Column="4" Style="{StaticResource KpiCardStyle}" Padding="14,10">
-                                    <StackPanel>
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <TextBlock Grid.Column="0" Text="进程独占内存" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                            <TextBlock x:Name="KpiMemDelta" Grid.Column="1" Text="" FontSize="11.5" FontWeight="SemiBold" Foreground="#059669" />
-                                        </Grid>
-                                        <TextBlock x:Name="KpiMemVal" Text="-- MiB" FontSize="19" FontWeight="Bold" Foreground="{DynamicResource SystemAccentColorPrimaryBrush}" Margin="0,3,0,5" />
-                                        <TextBlock x:Name="KpiMemSub" Text="物理工作集：-- MiB" FontSize="11.5" Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
-                                    </StackPanel>
-                                </Border>
-
-                                <Border Grid.Column="6" Style="{StaticResource KpiCardStyle}" Padding="14,10">
-                                    <StackPanel>
-                                        <TextBlock Text="系统资源与 CPU" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                        <TextBlock x:Name="KpiSysVal" Text="-- 句柄" FontSize="19" FontWeight="Bold" Margin="0,3,0,5" />
-                                        <TextBlock x:Name="KpiSysSub" Text="整机 CPU：--%" FontSize="11.5" Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
-                                    </StackPanel>
-                                </Border>
-                            </Grid>
-
-                            <!-- Live Real-Time Memory Trend Chart Card -->
-                            <Border Style="{StaticResource KpiCardStyle}" Padding="14,10" Margin="0,0,0,12">
-                                <StackPanel>
-                                    <Grid Margin="0,0,0,7">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                            <ui:SymbolIcon Symbol="DataArea24" FontSize="16" Foreground="{DynamicResource SystemAccentColorPrimaryBrush}" Margin="0,0,7,0" />
-                                            <TextBlock Text="实时独占内存曲线（MiB）" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                            <Border Width="10" Height="3" CornerRadius="1" Background="#2F6FED" Margin="0,0,5,0" />
-                                            <TextBlock Text="进程独占内存" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,14,0" />
-                                            <Border Width="10" Height="2" Background="#94A3B8" Margin="0,0,5,0" />
-                                            <TextBlock Text="物理工作集" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,14,0" />
-                                            <TextBlock x:Name="TxtChartRange" Text="等待采样数据..." FontSize="11.5" Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
-                                        </StackPanel>
-                                    </Grid>
-                                    <Border CornerRadius="6"
-                                            Background="{DynamicResource ControlFillColorSecondaryBrush}"
-                                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
-                                            BorderThickness="1"
-                                            Height="116"
-                                            ClipToBounds="True">
-                                        <Canvas x:Name="LiveChartCanvas" SizeChanged="LiveChartCanvas_SizeChanged" />
-                                    </Border>
-                                </StackPanel>
-                            </Border>
-
-                            <!-- Section 5: Collapsible Live Console Log Drawer -->
-                            <ui:CardExpander IsExpanded="False"
-                                             Icon="{ui:SymbolIcon WindowConsole20}"
-                                             ContentPadding="0">
-                                <ui:CardExpander.Header>
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                                            <TextBlock Text="实时执行日志（点击展开 / 收起）" FontSize="13.5" FontWeight="SemiBold" />
-                                            <TextBlock x:Name="TxtLastLogPreview" Text="就绪，点击展开可查看完整预检清单与实时输出" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
-                                        </StackPanel>
-                                        <ui:Button Grid.Column="1"
-                                                   Appearance="Transparent"
-                                                   Height="28" Padding="10,0"
-                                                   Margin="10,0,10,0"
-                                                   Content="清空日志"
-                                                   Click="BtnClearLog_Click" />
-                                    </Grid>
-                                </ui:CardExpander.Header>
-                                <Border Background="#0F172A" CornerRadius="0,0,8,8" Padding="10,8">
-                                    <TextBox x:Name="TxtLog"
-                                             Height="180"
-                                             IsReadOnly="True"
-                                             AcceptsReturn="True"
-                                             BorderThickness="0"
-                                             Background="Transparent"
-                                             Foreground="#E2E8F0"
-                                             FontFamily="{StaticResource MonoFont}"
-                                             FontSize="12"
-                                             VerticalScrollBarVisibility="Auto"
-                                             HorizontalScrollBarVisibility="Auto"
-                                             TextWrapping="NoWrap" />
-                                </Border>
-                            </ui:CardExpander>
-                        </StackPanel>
-                    </ScrollViewer>
-
-                    <!-- ==================== TAB 2: 历史报告中心 ==================== -->
-                    <Grid x:Name="PageHistory" Visibility="Collapsed" Margin="22,18,22,22">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                        </Grid.RowDefinitions>
-                        <Grid Grid.Row="0" Margin="0,0,0,14">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="0">
-                                <TextBlock Text="历史测试与归因报告中心" FontSize="20" FontWeight="Bold" />
-                                <TextBlock x:Name="TxtHistoryRootInfo" Text="自动扫描当前结果输出目录中的全部历史记录" FontSize="12.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,3,0,0" />
-                            </StackPanel>
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                <ui:Button Appearance="Secondary" Height="34" Margin="0,0,8,0"
-                                           Icon="{ui:SymbolIcon ArrowClockwise24}" Content="刷新列表"
-                                           Click="BtnRefreshHistory_Click" />
-                                <ui:Button Appearance="Secondary" Height="34"
-                                           Icon="{ui:SymbolIcon FolderOpen24}" Content="打开总目录"
-                                           Click="BtnOpenOutputRoot_Click" />
-                            </StackPanel>
-                        </Grid>
-
-                        <Border Grid.Row="1" Style="{StaticResource KpiCardStyle}" Padding="0">
-                            <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                <StackPanel x:Name="HistoryListPanel" Margin="12" />
-                            </ScrollViewer>
-                        </Border>
-                    </Grid>
-
-                    <!-- ==================== TAB 3: 高级与安全设置 ==================== -->
-                    <ScrollViewer x:Name="PageSettings"
-                                  Visibility="Collapsed"
-                                  VerticalScrollBarVisibility="Auto"
-                                  Padding="22,18,22,22">
-                        <StackPanel MaxWidth="960" HorizontalAlignment="Left">
-                            <TextBlock Text="高级与安全设置" FontSize="20" FontWeight="Bold" Margin="0,0,0,4" />
-                            <TextBlock Text="日常使用工作台的快选按钮即可；仅在需要自定义时长、符号路径或切换模拟演示时调整此处。"
-                                       FontSize="12.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,16" />
-
-                            <TextBlock Text="时间与采样自定义" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="2,0,0,8" />
-                            <ui:CardControl Margin="0,0,0,8" Icon="{ui:SymbolIcon Timer24}">
-                                <ui:CardControl.Header>
-                                    <StackPanel>
-                                        <TextBlock Text="总运行时长（秒）" FontWeight="SemiBold" />
-                                        <TextBlock Text="模式 C 工具二分时表示每一步的排查时长" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                    </StackPanel>
-                                </ui:CardControl.Header>
-                                <ui:NumberBox x:Name="NumDuration" Width="160" Minimum="5" Maximum="172800" Value="60" SmallChange="60" MaxDecimalPlaces="0" ValueChanged="AdvNumber_ValueChanged" />
-                            </ui:CardControl>
-
-                            <ui:CardControl Margin="0,0,0,8" Icon="{ui:SymbolIcon Rocket24}">
-                                <ui:CardControl.Header>
-                                    <StackPanel>
-                                        <TextBlock Text="预热时长（秒）" FontWeight="SemiBold" />
-                                        <TextBlock Text="刚启动时内存缓存尚未稳定，预热期不计入稳态斜率统计" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                    </StackPanel>
-                                </ui:CardControl.Header>
-                                <ui:NumberBox x:Name="NumWarmup" Width="160" Minimum="1" Maximum="7200" Value="10" SmallChange="10" MaxDecimalPlaces="0" ValueChanged="AdvNumber_ValueChanged" />
-                            </ui:CardControl>
-
-                            <ui:CardControl Margin="0,0,0,8" Icon="{ui:SymbolIcon DataArea24}">
-                                <ui:CardControl.Header>
-                                    <StackPanel>
-                                        <TextBlock Text="滚动谷底窗口（秒）与采样周期（毫秒）" FontWeight="SemiBold" />
-                                        <TextBlock Text="长跑建议 300 秒（5 分钟）一窗、1000 毫秒（1 Hz）采样" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                    </StackPanel>
-                                </ui:CardControl.Header>
-                                <StackPanel Orientation="Horizontal">
-                                    <ui:NumberBox x:Name="NumWindow" Width="145" Minimum="2" Maximum="3600" Value="10" SmallChange="10" MaxDecimalPlaces="0" Margin="0,0,8,0" ToolTip="谷底窗口（秒）" ValueChanged="AdvNumber_ValueChanged" />
-                                    <ui:NumberBox x:Name="NumSampleMs" Width="155" Minimum="200" Maximum="10000" Value="1000" SmallChange="100" MaxDecimalPlaces="0" ToolTip="采样周期（毫秒）" ValueChanged="AdvNumber_ValueChanged" />
-                                </StackPanel>
-                            </ui:CardControl>
-
-                            <TextBlock Text="路径与运行环境" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="2,14,0,8" />
-                            <ui:CardControl Margin="0,0,0,8" Icon="{ui:SymbolIcon FolderOpen24}">
-                                <ui:CardControl.Header>
-                                    <StackPanel>
-                                        <TextBlock Text="报告与原始数据输出目录" FontWeight="SemiBold" />
-                                        <TextBlock Text="建议指向剩余空间 ≥ 10 GB 的磁盘分区（如 D 盘）" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                    </StackPanel>
-                                </ui:CardControl.Header>
-                                <StackPanel Orientation="Horizontal">
-                                    <ui:TextBox x:Name="TxtOutputRoot" Width="340" Height="34" VerticalContentAlignment="Center" Margin="0,0,8,0" />
-                                    <ui:Button Appearance="Secondary" Height="34" Content="浏览" Click="BtnBrowseOutput_Click" />
-                                </StackPanel>
-                            </ui:CardControl>
-
-                            <ui:CardControl Margin="0,0,0,8" Icon="{ui:SymbolIcon Desktop24}">
-                                <ui:CardControl.Header>
-                                    <StackPanel>
-                                        <TextBlock Text="InsWorks VDE 安装根目录" FontWeight="SemiBold" />
-                                        <TextBlock Text="自动读取环境变量 INSWORKS_VDEROOT" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                    </StackPanel>
-                                </ui:CardControl.Header>
-                                <StackPanel Orientation="Horizontal">
-                                    <ui:TextBox x:Name="TxtVdeRoot" Width="340" Height="34" VerticalContentAlignment="Center" Margin="0,0,8,0" />
-                                    <ui:Button Appearance="Secondary" Height="34" Content="浏览" Click="BtnBrowseVde_Click" />
-                                </StackPanel>
-                            </ui:CardControl>
-
-                            <ui:CardControl Margin="0,0,0,8" Icon="{ui:SymbolIcon Wrench24}">
-                                <ui:CardControl.Header>
-                                    <StackPanel>
-                                        <TextBlock Text="本次运行标签 &amp; 测试对象" FontWeight="SemiBold" />
-                                        <TextBlock Text="标签用于区分不同批次报告目录；日常默认使用真实 VDE" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                    </StackPanel>
-                                </ui:CardControl.Header>
-                                <StackPanel Orientation="Horizontal">
-                                    <ui:TextBox x:Name="TxtRunLabel" Width="210" Height="34" VerticalContentAlignment="Center" Margin="0,0,8,0" PlaceholderText="运行标签" />
-                                    <ComboBox x:Name="CmbTarget" Width="195" Height="34" SelectedIndex="0">
-                                        <ComboBoxItem Content="真实 VDE 工程 (vde)" />
-                                        <ComboBoxItem Content="内置模拟演示 (mock)" />
-                                    </ComboBox>
-                                </StackPanel>
-                            </ui:CardControl>
-
-                            <ui:CardControl Margin="0,0,0,8" Icon="{ui:SymbolIcon Bug24}">
-                                <ui:CardControl.Header>
-                                    <StackPanel>
-                                        <TextBlock Text="C++ PDB 符号目录（可选）" FontWeight="SemiBold" />
-                                        <TextBlock Text="若拥有厂商或内部 DLL 的 .pdb 符号，填入后模式 B 可将偏移解析为精确 C++ 函数名" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                    </StackPanel>
-                                </ui:CardControl.Header>
-                                <ui:TextBox x:Name="TxtSymbolPath" Width="413" Height="34" VerticalContentAlignment="Center" PlaceholderText="留空则自动输出 DLL 名称 + 偏移地址" />
-                            </ui:CardControl>
-
-                            <TextBlock Text="安全保护与异常判定策略" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="2,14,0,8" />
-                            <ui:CardControl Margin="0,0,0,8" Icon="{ui:SymbolIcon ShieldCheckmark24}">
-                                <ui:CardControl.Header>
-                                    <StackPanel>
-                                        <TextBlock Text="允许运行含外部副作用的工具" FontWeight="SemiBold" />
-                                        <TextBlock Text="若工程内含存图、写文件、串口/TCP 通信或相机采集工具，预检默认拦截保护；确认安全可开启放行" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                    </StackPanel>
-                                </ui:CardControl.Header>
-                                <ui:ToggleSwitch x:Name="SwAllowSideEffects" IsChecked="False" />
-                            </ui:CardControl>
-
-                            <ui:CardControl Margin="0,0,0,8" Icon="{ui:SymbolIcon Warning24}">
-                                <ui:CardControl.Header>
-                                    <StackPanel>
-                                        <TextBlock Text="严格拦截 Accept 状态下的子节点残留异常" FontWeight="SemiBold" />
-                                        <TextBlock Text="关闭（默认）：工具返回 Accept 但残留历史异常时仅标黄灯告警，仍计为有效轮次；开启：严格判红灯失败" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                    </StackPanel>
-                                </ui:CardControl.Header>
-                                <ui:ToggleSwitch x:Name="SwStrictChildEx" IsChecked="False" />
-                            </ui:CardControl>
-
-                            <ui:CardControl Margin="0,0,0,8" Icon="{ui:SymbolIcon TargetArrow24}">
-                                <ui:CardControl.Header>
-                                    <StackPanel>
-                                        <TextBlock Text="允许本机同时并发多个压测任务" FontWeight="SemiBold" />
-                                        <TextBlock Text="默认关闭以防同机抢占 CPU 与内存导致基准失真；仅多实例压测场景建议开启" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                    </StackPanel>
-                                </ui:CardControl.Header>
-                                <ui:ToggleSwitch x:Name="SwAllowConcurrent" IsChecked="False" />
-                            </ui:CardControl>
-                        </StackPanel>
-                    </ScrollViewer>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ui:TextBox x:Name="TxtProject" PlaceholderText="选择 .tolb 工程，或把文件拖到窗口里" ClearButtonEnabled="False" TextChanged="TxtProject_TextChanged" />
+                    <ui:Button Grid.Column="1" Content="选择…" Margin="8,0,0,0" VerticalAlignment="Stretch" Click="BtnBrowseProject_Click" />
+                    <ui:Button x:Name="BtnPreflight" Grid.Column="2" Content="先检查一下" Margin="8,0,0,0" VerticalAlignment="Stretch" Click="BtnPreflight_Click"
+                               ToolTip="只读打开工程，列出工具数量和会写文件、连硬件的工具，不运行算法" />
                 </Grid>
-            </Border>
-        </Grid>
+                <TextBlock x:Name="TxtProjectHint" Style="{StaticResource Muted}" Margin="0,7,0,0" />
+
+                <TextBlock Style="{StaticResource Heading}" Text="这次想知道什么" Margin="0,26,0,8" />
+                <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="7">
+                    <StackPanel>
+                        <RadioButton x:Name="OptRun" GroupName="Mode" Tag="run" Style="{StaticResource OptionStyle}" Checked="Mode_Checked">
+                            <StackPanel>
+                                <TextBlock Text="能不能长时间稳定运行，内存漏不漏" FontWeight="SemiBold" />
+                                <TextBlock Style="{StaticResource Muted}" Margin="0,2,0,0" Text="标准压测。不附加任何追踪，速度和内存数字可用于验收。" />
+                            </StackPanel>
+                        </RadioButton>
+                        <RadioButton x:Name="OptDiagnose" GroupName="Mode" Tag="diagnose" Style="{StaticResource OptionStyle}" BorderThickness="0,1,0,0" Checked="Mode_Checked">
+                            <StackPanel>
+                                <TextBlock Text="已经知道在涨，想知道是哪段代码" FontWeight="SemiBold" />
+                                <TextBlock Style="{StaticResource Muted}" Margin="0,2,0,0" Text="追因。查到具体的 C# 类型、C++ DLL 和调用栈。会拖慢算法。" />
+                            </StackPanel>
+                        </RadioButton>
+                        <RadioButton x:Name="OptBisect" GroupName="Mode" Tag="bisect" Style="{StaticResource OptionStyle}" BorderThickness="0,1,0,0" Checked="Mode_Checked">
+                            <StackPanel>
+                                <TextBlock Text="已经知道在涨，想知道是哪个视觉工具" FontWeight="SemiBold" />
+                                <TextBlock Style="{StaticResource Muted}" Margin="0,2,0,0" Text="工具定位。在工程副本上逐组禁用工具，反复试跑。" />
+                            </StackPanel>
+                        </RadioButton>
+                    </StackPanel>
+                </Border>
+
+                <TextBlock x:Name="TxtLengthTitle" Style="{StaticResource Heading}" Text="跑多久" Margin="0,26,0,8" />
+                <WrapPanel x:Name="PanelLengths" />
+
+                <Grid Margin="0,8,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="82" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Style="{StaticResource Muted}" FontSize="14" Text="能回答" />
+                    <TextBlock x:Name="TxtCan" Grid.Column="1" TextWrapping="Wrap" />
+                    <TextBlock Grid.Row="1" Style="{StaticResource Muted}" FontSize="14" Text="不能回答" Margin="0,6,0,0" />
+                    <TextBlock x:Name="TxtCannot" Grid.Row="1" Grid.Column="1" TextWrapping="Wrap" Margin="0,6,0,0" />
+                    <TextBlock Grid.Row="2" Style="{StaticResource Muted}" FontSize="14" Text="总耗时" Margin="0,6,0,0" />
+                    <TextBlock x:Name="TxtCost" Grid.Row="2" Grid.Column="1" TextWrapping="Wrap" Margin="0,6,0,0" />
+                </Grid>
+
+                <Border x:Name="PanelGuard" Margin="0,18,0,0" Padding="16,12" CornerRadius="7" BorderThickness="1" BorderBrush="{DynamicResource StWarn}">
+                    <DockPanel>
+                        <ui:Button x:Name="BtnElevate" DockPanel.Dock="Right" Content="以管理员重启" Margin="14,0,0,0" Click="BtnElevate_Click" />
+                        <TextBlock x:Name="TxtGuard" TextWrapping="Wrap" VerticalAlignment="Center" />
+                    </DockPanel>
+                </Border>
+
+                <StackPanel Orientation="Horizontal" Margin="0,24,0,0">
+                    <ui:Button x:Name="BtnStart" Appearance="Primary" Content="开始" MinWidth="128" Height="38" FontSize="15" Click="BtnStart_Click" />
+                    <TextBlock x:Name="TxtStartHint" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="16,0,0,0" />
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- ============ 测试：运行与结果 ============ -->
+        <ScrollViewer x:Name="PageLive" Grid.Row="2" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+            <StackPanel MaxWidth="1000" Margin="32,24,32,30">
+                <TextBlock x:Name="TxtRunTitle" Style="{StaticResource Muted}" />
+                <DockPanel Margin="0,6,0,0">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="16,0,0,0">
+                        <ui:Button x:Name="BtnForce" Content="强制结束" Margin="0,0,8,0" Click="BtnForce_Click" Visibility="Collapsed"
+                                   ToolTip="立即终止算法进程，用已有数据生成报告" />
+                        <ui:Button x:Name="BtnStop" Content="停止" MinWidth="90" Click="BtnStop_Click" />
+                        <ui:Button x:Name="BtnFolder" Content="打开文件夹" Margin="0,0,8,0" Click="BtnFolder_Click" />
+                        <ui:Button x:Name="BtnNew" Content="新的测试" Margin="0,0,8,0" Click="BtnNew_Click" />
+                        <ui:Button x:Name="BtnReport" Appearance="Primary" Content="打开完整报告" Click="BtnReport_Click" />
+                    </StackPanel>
+                    <ContentControl x:Name="HeadIcon" DockPanel.Dock="Left" Focusable="False" VerticalAlignment="Top" Margin="0,4,12,0" />
+                    <TextBlock x:Name="TxtHead" FontSize="25" FontWeight="SemiBold" TextWrapping="Wrap" />
+                </DockPanel>
+                <TextBlock x:Name="TxtLead" TextWrapping="Wrap" FontSize="15" Margin="0,6,0,0" />
+
+                <StackPanel x:Name="PanelProgress" Margin="0,16,0,0">
+                    <ProgressBar x:Name="BarProgress" Height="4" Maximum="100" />
+                    <DockPanel Margin="0,7,0,0">
+                        <TextBlock x:Name="TxtRemain" DockPanel.Dock="Right" Style="{StaticResource Muted}" />
+                        <TextBlock x:Name="TxtElapsed" Style="{StaticResource Muted}" />
+                    </DockPanel>
+                </StackPanel>
+
+                <StackPanel x:Name="PanelNext" Margin="0,18,0,0" />
+                <StackPanel x:Name="PanelVerdicts" Margin="0,20,0,0" />
+
+                <WrapPanel x:Name="PanelMetrics" Margin="0,20,0,0">
+                    <StackPanel MinWidth="130" Margin="0,0,30,10"><TextBlock Style="{StaticResource Muted}" Text="进程内存" /><TextBlock x:Name="MetMem" FontSize="19" FontWeight="SemiBold" Text="—" /></StackPanel>
+                    <StackPanel MinWidth="130" Margin="0,0,30,10" ToolTip="最近一个窗口的最低点，与预热后第一个窗口的最低点相比。判断泄漏以结束后的报告为准。"><TextBlock Style="{StaticResource Muted}" Text="最低点变化" /><TextBlock x:Name="MetFloor" FontSize="19" FontWeight="SemiBold" Text="—" /></StackPanel>
+                    <StackPanel MinWidth="100" Margin="0,0,30,10"><TextBlock Style="{StaticResource Muted}" Text="完成轮次" /><TextBlock x:Name="MetIter" FontSize="19" FontWeight="SemiBold" Text="—" /></StackPanel>
+                    <StackPanel MinWidth="110" Margin="0,0,30,10"><TextBlock Style="{StaticResource Muted}" Text="最近一轮" /><TextBlock x:Name="MetMs" FontSize="19" FontWeight="SemiBold" Text="—" /></StackPanel>
+                    <StackPanel MinWidth="90" Margin="0,0,30,10"><TextBlock Style="{StaticResource Muted}" Text="系统句柄" /><TextBlock x:Name="MetHandles" FontSize="19" FontWeight="SemiBold" Text="—" /></StackPanel>
+                    <StackPanel MinWidth="80" Margin="0,0,0,10"><TextBlock Style="{StaticResource Muted}" Text="整机 CPU" /><TextBlock x:Name="MetCpu" FontSize="19" FontWeight="SemiBold" Text="—" /></StackPanel>
+                </WrapPanel>
+
+                <StackPanel x:Name="PanelChart" Margin="0,14,0,0">
+                    <TextBlock Style="{StaticResource Heading}" Text="进程内存" />
+                    <local:MemoryChart x:Name="Chart" Height="270" />
+                </StackPanel>
+
+                <Expander x:Name="ExpLog" Header="运行日志" Margin="0,18,0,0">
+                    <TextBox x:Name="TxtLog" Height="230" IsReadOnly="True" TextWrapping="NoWrap" BorderThickness="0"
+                             FontFamily="{StaticResource MonoFont}" FontSize="12.5"
+                             VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" />
+                </Expander>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- ============ 历史 ============ -->
+        <DockPanel x:Name="PageHistory" Grid.Row="2" Visibility="Collapsed" MaxWidth="1000" Margin="32,22,32,0">
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+                <ui:Button DockPanel.Dock="Right" Content="打开结果文件夹" Click="BtnOpenRoot_Click" />
+                <TextBlock x:Name="TxtHistoryInfo" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+            </DockPanel>
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel x:Name="PanelHistory" Margin="0,0,14,24" />
+            </ScrollViewer>
+        </DockPanel>
+
+        <!-- ============ 设置 ============ -->
+        <ScrollViewer x:Name="PageSettings" Grid.Row="2" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+            <StackPanel x:Name="PanelSettings" MaxWidth="780" Margin="32,24,32,30" />
+        </ScrollViewer>
     </Grid>
 </ui:FluentWindow>

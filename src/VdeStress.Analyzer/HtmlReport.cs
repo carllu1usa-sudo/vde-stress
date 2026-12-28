@@ -211,7 +211,7 @@ namespace VdeStress.Analyzer
         {
             L("<div class=verdicts>");
             foreach (var v in _s.Verdicts)
-                L($"<div title='{H(v.Evidence)}'><span class=dim>{H(OfflineAnalyzer.FriendlyDimension(v.Dimension))}</span>{Status(v.Status)}<span>{H(v.Reason)}</span></div>");
+                L($"<div title='{H(v.Evidence)}'><span class=dim>{H(VerdictNames.For(v.Dimension))}</span>{Status(v.Status)}<span>{H(v.Reason)}</span></div>");
             L("</div>");
         }
 

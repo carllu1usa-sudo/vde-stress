@@ -71,7 +71,7 @@ namespace VdeStress.Analyzer
             sb.AppendLine("| 项目 | 状态 | 说明 | 证据 |");
             sb.AppendLine("|---|---|---|---|");
             foreach (var v in s.Verdicts)
-                sb.AppendLine($"| {OfflineAnalyzer.FriendlyDimension(v.Dimension)} | **{HtmlReport.StatusText(v.Status)}** | {v.Reason} | `{v.Evidence}` |");
+                sb.AppendLine($"| {VerdictNames.For(v.Dimension)} | **{HtmlReport.StatusText(v.Status)}** | {v.Reason} | `{v.Evidence}` |");
             sb.AppendLine();
             sb.AppendLine("## 内存增长归因");
             sb.AppendLine();
