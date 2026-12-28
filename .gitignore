@@ -1,0 +1,11 @@
+bin/
+obj/
+dist/
+runs/
+.vs/
+*.user
+*.obj
+*.pdb
+*.ilk
+*.exp
+src/VdeStress.MockNative/build_native.cmd

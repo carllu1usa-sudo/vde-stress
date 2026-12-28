@@ -1,0 +1,40 @@
+name: ci
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: pwsh
+        run: ./build.ps1
+      - name: Mock verification
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          ./dist/vde-stress.exe verify-mock --out runs/mock-verify
+          exit $LASTEXITCODE
+      - name: GUI previews
+        if: always()
+        shell: pwsh
+        run: |
+          $p = Start-Process ./dist/VdeStress.Gui.exe -ArgumentList '--capture-preview', "$PWD/runs/gui" -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); throw 'GUI preview timed out' }
+          Get-ChildItem runs/gui
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: previews
+          path: |
+            runs/gui/*.png
+            runs/mock-verify/**/analysis/report.html
+          if-no-files-found: warn
