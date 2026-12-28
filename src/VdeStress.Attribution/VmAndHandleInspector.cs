@@ -361,12 +361,13 @@ namespace VdeStress.Attribution
             return snap;
         }
 
-        public static (double DedicatedMb, double SharedMb) CaptureGpuMemoryMb(int pid)
+        /// <returns>null when Windows exposes no per-process GPU counters (or reading them failed); a real 0 means "no GPU memory used".</returns>
+        public static (double DedicatedMb, double SharedMb)? CaptureGpuMemoryMb(int pid)
         {
             double ded = 0, sh = 0;
             try
             {
-                if (!PerformanceCounterCategory.Exists("GPU Process Memory")) return (0, 0);
+                if (!PerformanceCounterCategory.Exists("GPU Process Memory")) return null;
                 var cat = new PerformanceCounterCategory("GPU Process Memory");
                 string prefix = $"pid_{pid}_";
                 foreach (var inst in cat.GetInstanceNames())
@@ -381,10 +382,10 @@ namespace VdeStress.Attribution
                             sh += pcSh.RawValue / (1024.0 * 1024.0);
                         }
                     }
-                    catch { }
+                    catch (InvalidOperationException) { } // instance disappeared between enumeration and read
                 }
             }
-            catch { }
+            catch { return null; }
             return (ded, sh);
         }
     }

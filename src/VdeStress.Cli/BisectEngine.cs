@@ -20,7 +20,7 @@ namespace VdeStress.Cli
     public static class BisectEngine
     {
         private static bool IsStopRequested(string sessionDir)
-            => !string.IsNullOrEmpty(sessionDir) && File.Exists(Path.Combine(sessionDir, "stop.flag"));
+            => RunOrchestrator.IsStopRequested(sessionDir);
 
         private static void WriteProgress(string sessionDir, int stepIndex, int maxSteps, string label, string statusText, int suspectsFound)
         {
@@ -50,15 +50,17 @@ namespace VdeStress.Cli
             string sessionDir = Path.Combine(outRoot, $"{ts}_bis_{shortLabel}");
             string attrDir = Path.Combine(sessionDir, "attribution");
             Directory.CreateDirectory(attrDir);
+            Console.WriteLine($"[会话] {sessionDir}");
 
             // Step 0: Preflight to extract full tool tree and dependency DAG
             if (!quiet) Console.WriteLine($"[模式C] 第 0 步：正在只读解析工程工具树与依赖连线（每步时长 {baseConfig.BisectStepSeconds}s，预热 {baseConfig.BisectWarmupSeconds}s）...");
             WriteProgress(sessionDir, 0, baseConfig.BisectMaxSteps, "Preflight", "解析工具树与依赖连线", 0);
 
             string preTmp = Path.Combine(Path.GetTempPath(), "vdes_bpre_" + Guid.NewGuid().ToString("N").Substring(0, 8));
-            var preflight = RunOrchestrator.RunPreflight(baseConfig, preTmp);
+            var preflight = RunOrchestrator.RunPreflight(baseConfig, preTmp, sessionDir);
             try { Directory.Delete(preTmp, true); } catch { }
             Utilities.WriteJsonAtomic(Path.Combine(sessionDir, "preflight.json"), preflight);
+            if (IsStopRequested(sessionDir)) return (ExitCodes.UserAborted, sessionDir, null);
             if (!preflight.Passed)
             {
                 Console.Error.WriteLine("[BISECT] 预检失败，无法执行工具级定位。");

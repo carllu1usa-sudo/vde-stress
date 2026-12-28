@@ -319,14 +319,12 @@ namespace VdeStress.Common
 
         public static long GetQpcTicks()
         {
-            QueryPerformanceCounter(out long t);
-            return t;
+            return System.Diagnostics.Stopwatch.GetTimestamp(); // QueryPerformanceCounter on Windows
         }
 
         public static long GetQpcFrequency()
         {
-            QueryPerformanceFrequency(out long f);
-            return f;
+            return System.Diagnostics.Stopwatch.Frequency;
         }
 
         public static bool IsAdministrator()

@@ -843,12 +843,12 @@ namespace VdeStress.Attribution
         {
             if (report.ActualNetPrivateDeltaBytes <= 0)
             {
-                report.AttributionCoveragePct = 100.0;
+                report.AttributionCoveragePct = null; // nothing grew, so there is nothing to cover
                 report.UnexplainedNote = "本次运行无明显净私有内存增长。";
                 return;
             }
             double cov = 100.0 * report.AttributedNativeBytes / report.ActualNetPrivateDeltaBytes;
-            report.AttributionCoveragePct = Math.Min(100.0, Math.Max(0.0, cov));
+            report.AttributionCoveragePct = Math.Max(0.0, cov); // not capped: >100% means the accounting is inconsistent
             if (report.AttributionCoveragePct < 60.0)
             {
                 report.UnexplainedNote = $"原生归因覆盖率仅 {report.AttributionCoveragePct:F1}%（低于 60% 告警线）。可能原因：增量来自托管堆/CLR保留段、自定义内存池复用已有大页、GPU/驱动映射内存，或未以管理员权限开启 ETW 完整栈追踪。";

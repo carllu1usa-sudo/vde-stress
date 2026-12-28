@@ -1,0 +1,130 @@
+using System.Collections.Generic;
+using VdeStress.Common;
+using Xunit;
+using static VdeStress.Tests.SyntheticRun;
+
+namespace VdeStress.Tests
+{
+    public class AttributionTests
+    {
+        private static AttributionLayersReport Layers(double netGrowth, double managedGrowth, bool gcAtWarmup = true) => new AttributionLayersReport
+        {
+            Checkpoints = new List<LayerCheckpoint>
+            {
+                Cp("ColdStart", 80, 5, 20), Cp("PostLoad", 2300, 300, 350), Cp("WarmupEnd", 2700, 300, 350, gcAtWarmup),
+                Cp("Stage0_FormalEnd", 2720 + netGrowth, 320 + managedGrowth, 400), Cp("Stage1_PostGc", 2700 + netGrowth, 300 + managedGrowth, 350 + managedGrowth, true),
+                Cp("Stage2b_PostClearAndGc", 400, 20, 60, true)
+            }
+        };
+
+        [Fact]
+        public void Killed_run_without_layers_reports_no_coverage()
+        {
+            using var run = new SyntheticRun { FinalState = "WatchdogKilled", LeakMiBPerHour = 11.39 };
+            var (s, html) = run.Analyze();
+            Assert.Null(s.AttributionCoveragePct);
+            Assert.Equal(VerdictStatus.NotEvaluated, s.Attribution());
+            Assert.Equal(ExitCodes.WatchdogKilled, s.RecommendedExitCode);
+            Assert.Contains("没有拆账数据", html);
+            Assert.Empty(s.NextSteps); // a hang or crash has to be fixed first; a longer run answers nothing
+        }
+
+        [Fact]
+        public void No_growth_means_nothing_to_attribute_not_full_coverage()
+        {
+            using var run = new SyntheticRun { Layers = Layers(0.2, 0) };
+            var s = run.Analyze().S;
+            Assert.Null(s.AttributionCoveragePct);
+            Assert.Equal(VerdictStatus.NotEvaluated, s.Attribution());
+            Assert.Equal(ExitCodes.Pass, s.RecommendedExitCode);
+        }
+
+        [Fact]
+        public void Memory_regions_alone_do_not_count_as_located()
+        {
+            using var run = new SyntheticRun
+            {
+                LeakMiBPerHour = 11.39, Layers = Layers(50, 0),
+                VmDiffCsv = "category,sub_detail,baseline_bytes,end_bytes,delta_bytes,baseline_regions,end_regions,delta_regions\nVirtualAllocPrivate,>=16MB,0,52428800,52428800,1,4,3\n"
+            };
+            var s = run.Analyze().S;
+            Assert.Equal(0, s.AttributionCoveragePct);
+            Assert.Equal(AttributionEvidence.CategoryOnly, s.AttributionEvidenceLevel);
+            Assert.Equal(VerdictStatus.Inconclusive, s.Attribution());
+            Assert.Contains(s.NextSteps, n => n.Mode == "diagnose");
+        }
+
+        [Fact]
+        public void Growth_traced_to_types_is_located()
+        {
+            using var run = new SyntheticRun { Hours = 0.5, LeakMiBPerHour = 100, Layers = Layers(50, 45), Managed = Heap(45) };
+            run.Config.Mode = "diagnose";
+            var s = run.Analyze().S;
+            Assert.Equal(90, s.AttributionCoveragePct.Value, 0);
+            Assert.Equal(AttributionEvidence.Located, s.AttributionEvidenceLevel);
+            Assert.Equal(ExitCodes.DiagCompleted, s.RecommendedExitCode);
+        }
+
+        [Fact]
+        public void Sum_far_above_the_real_growth_is_a_conflict_not_a_capped_100()
+        {
+            using var run = new SyntheticRun { Hours = 0.5, LeakMiBPerHour = 100, Layers = Layers(20, 60), Managed = Heap(60) };
+            run.Config.Mode = "diagnose";
+            var s = run.Analyze().S;
+            Assert.True(s.AttributionCoveragePct > 250);
+            Assert.Equal(AttributionEvidence.Conflict, s.AttributionEvidenceLevel);
+            Assert.Equal(ExitCodes.DiagPartial, s.RecommendedExitCode);
+        }
+
+        [Fact]
+        public void Caches_filled_during_warmup_are_not_called_a_managed_leak()
+        {
+            // Truth: no managed leak. 60 MiB of managed cache is built during warm-up, 27 MiB net growth is native.
+            var layers = new AttributionLayersReport
+            {
+                Checkpoints = new List<LayerCheckpoint>
+                {
+                    Cp("ColdStart", 80, 5, 20), Cp("PostLoad", 2300, 300, 350), Cp("WarmupEnd", 2760, 480, 500),
+                    Cp("Stage0_FormalEnd", 2860, 470, 540), Cp("Stage1_PostGc", 2735, 360, 420, true), Cp("Stage2b_PostClearAndGc", 400, 20, 60, true)
+                }
+            };
+            using var run = new SyntheticRun { LeakMiBPerHour = 11.39, Layers = layers };
+            var s = run.Analyze().S;
+            Assert.DoesNotContain("Managed Leak", s.AttributionLayers.Breakdown.PrimarySuspectCategory);
+            Assert.Contains("口径冲突", s.AttributionLayers.Breakdown.PrimarySuspectCategory);
+        }
+
+        [Fact]
+        public void Verified_bisect_counts_as_located()
+        {
+            using var run = new SyntheticRun
+            {
+                Hours = 0.1,
+                Bisect = new ToolBisectReport { SuspectedTools = { "Root/A" }, CounterProofVerified = true, BaselineRateBytesPerRun = 1000, CounterProofRateBytesPerRun = 50 }
+            };
+            run.Config.Mode = "bisect";
+            var s = run.Analyze().S;
+            Assert.Equal(95, s.AttributionCoveragePct.Value, 3);
+            Assert.Equal(AttributionEvidence.Located, s.AttributionEvidenceLevel);
+        }
+
+        [Theory]
+        [InlineData("", false, false)]      // sampler had no counter
+        [InlineData("0.00", true, false)]   // old files: 0 meant "no reading"
+        [InlineData("0.00", false, true)]   // new files: a real zero
+        [InlineData("512.0", false, true)]
+        public void Gpu_memory_is_reported_only_when_measured(string cell, bool legacy, bool measured)
+        {
+            using var run = new SyntheticRun { Hours = 0.1, Layers = Layers(0, 0), GpuCell = cell, LegacyGpuColumns = legacy };
+            var (s, html) = run.Analyze();
+            Assert.Equal(measured, s.AttributionLayers.Breakdown.Bucket6_GpuDedicatedDeltaMiB.HasValue);
+            Assert.Equal(!measured, html.Contains("未采集"));
+        }
+
+        private static ManagedHeapDiffReport Heap(double mib) => new ManagedHeapDiffReport
+        {
+            NetManagedDeltaBytes = (long)(mib * 1048576),
+            TopGrowingTypes = { new ManagedTypeDelta { TypeName = "System.Byte[]", BytesDelta = (long)(mib * 1048576), CountDelta = 100, SampleGcRootPath = "Static → List" } }
+        };
+    }
+}

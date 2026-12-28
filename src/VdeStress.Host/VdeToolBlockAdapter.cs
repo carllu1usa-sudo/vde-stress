@@ -328,8 +328,10 @@ namespace VdeStress.Host
             foreach (var item in _orderedNodes)
             {
                 if (item.Tool == _rootBlock) continue;
-                bool shouldDisable = set.Contains(item.Path) || set.Contains(GetPropString(item.Tool, "Name"));
-                SetPropBool(item.Tool, "Disabled", shouldDisable);
+                // Only ever switch tools OFF. Writing Disabled=false here would silently re-enable tools that the
+                // engineer disabled on purpose in the master project (possibly camera / IO / file-writing tools).
+                if (set.Contains(item.Path) || set.Contains(GetPropString(item.Tool, "Name")))
+                    SetPropBool(item.Tool, "Disabled", true);
             }
         }
 

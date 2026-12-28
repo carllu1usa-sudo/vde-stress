@@ -28,8 +28,8 @@ namespace VdeStress.Sampler
         private static volatile int _cachedHardFaults;
         private static volatile int _cachedCpuFreqMhz;
         private static volatile string _cachedTopOtherProc = "";
-        private static double _cachedGpuDedMb;
-        private static double _cachedGpuShMb;
+        private static double _cachedGpuDedMb = double.NaN; // NaN = not collected; written to the CSV as an empty cell
+        private static double _cachedGpuShMb = double.NaN;
         private static volatile bool _bgStop;
 
         public static int Main(string[] args)
@@ -92,7 +92,6 @@ namespace VdeStress.Sampler
 
             int logicalCores = Math.Max(1, Environment.ProcessorCount);
             int intervalMs = Math.Max(150, config.SampleIntervalMs);
-            long memLimitBytes = (long)(config.MemoryHardLimitGiB * 1024.0 * 1024.0 * 1024.0);
 
             // Launch non-blocking background telemetry thread for slow PDH / WMI / GPU / Top-Process queries
             var bgThread = new Thread(() => BackgroundTelemetryLoop(targetPid, logicalCores))
@@ -105,13 +104,13 @@ namespace VdeStress.Sampler
             int sampleNum = 0;
             double prevCpuMs = -1;
             long prevSampleQpc = Win32Native.GetQpcTicks();
-            int memLimitHits = 0;
+            var watchdog = new WatchdogPolicy(config, qpcFreq);
             var watchdogResult = new WatchdogResult();
             string driveRoot = Path.GetPathRoot(Path.GetFullPath(runDir));
 
             using (var sw = new StreamWriter(new FileStream(resourcesCsv, FileMode.Create, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false)))
             {
-                sw.WriteLine("sample,ts_utc,qpc_ticks,elapsed_s,pid,child_procs,private_bytes,private_peak_bytes,working_set_bytes,peak_working_set_bytes,hard_page_faults_delta,handle_count,gdi_objects,user_objects,thread_count,proc_cpu_ms,proc_cpu_pct_total,sys_cpu_pct,top_other_proc,cpu_freq_mhz,avail_phys_mb,commit_avail_mb,gpu_dedicated_mb,gpu_shared_mb,gpu_util_pct,state,iteration,alive");
+                sw.WriteLine("sample,ts_utc,qpc_ticks,elapsed_s,pid,child_procs,private_bytes,private_peak_bytes,working_set_bytes,peak_working_set_bytes,hard_page_faults_delta,handle_count,gdi_objects,user_objects,thread_count,proc_cpu_ms,proc_cpu_pct_total,sys_cpu_pct,top_other_proc,cpu_freq_mhz,avail_phys_mb,commit_avail_mb,gpu_dedicated_mb,gpu_shared_mb,state,iteration,alive");
                 sw.Flush();
 
                 var loopTimer = Stopwatch.StartNew();
@@ -235,13 +234,12 @@ namespace VdeStress.Sampler
                             cpuFreqMhz.ToString("F0", CultureInfo.InvariantCulture),
                             availPhysMb.ToString("F1", CultureInfo.InvariantCulture),
                             commitAvailMb.ToString("F1", CultureInfo.InvariantCulture),
-                            gpuDedMb.ToString("F2", CultureInfo.InvariantCulture),
-                            gpuShMb.ToString("F2", CultureInfo.InvariantCulture),
-                            "0.0",
+                            double.IsNaN(gpuDedMb) ? "" : gpuDedMb.ToString("F2", CultureInfo.InvariantCulture),
+                            double.IsNaN(gpuShMb) ? "" : gpuShMb.ToString("F2", CultureInfo.InvariantCulture),
                             Utilities.CsvEscape(stateName),
                             shared.Iteration.ToString(CultureInfo.InvariantCulture),
                             "1"));
-                        if (sampleNum % 4 == 0) sw.Flush();
+                        if (sampleNum % 4 == 0 || intervalMs >= 1000) sw.Flush();
                     }
 
                     // Atomic status.json update (at ~1 Hz max)
@@ -264,52 +262,13 @@ namespace VdeStress.Sampler
                     }
 
                     // ===== Watchdog checks =====
-                    if (shared.FormalSealed == 0 && shared.StateCode == (int)RunStateCode.Running)
                     {
-                        string triggerReason = null;
-
-                        if (config.SingleRunTimeoutSeconds > 0 && shared.RunInProgress != 0 && shared.LastRunStartQpc > 0)
+                        double? freeGiB = null;
+                        if (sampleNum % 10 == 0)
                         {
-                            double curRunS = (nowQpc - shared.LastRunStartQpc) / (double)Math.Max(1, qpcFreq);
-                            if (curRunS >= config.SingleRunTimeoutSeconds)
-                                triggerReason = $"单轮执行超时（已持续 {curRunS:F1}s >= 阈值 {config.SingleRunTimeoutSeconds}s，iter={shared.Iteration}）";
+                            try { freeGiB = new DriveInfo(driveRoot).AvailableFreeSpace / (1024.0 * 1024.0 * 1024.0); } catch { }
                         }
-
-                        if (triggerReason == null && config.StallTimeoutSeconds > 0 && shared.LastHeartbeatQpc > 0)
-                        {
-                            double stallS = (nowQpc - shared.LastHeartbeatQpc) / (double)Math.Max(1, qpcFreq);
-                            if (stallS >= config.StallTimeoutSeconds)
-                                triggerReason = $"进程无进展停滞超时（已停滞 {stallS:F1}s >= 阈值 {config.StallTimeoutSeconds}s，iter={shared.Iteration}）";
-                        }
-
-                        if (triggerReason == null && memLimitBytes > 0)
-                        {
-                            if (sumPriv >= memLimitBytes)
-                            {
-                                memLimitHits++;
-                                if (memLimitHits >= Math.Max(1, config.MemoryHardLimitConsecutiveHits))
-                                    triggerReason = $"私有提交内存连续 {memLimitHits} 次超硬上限（{sumPriv / (1024.0 * 1024.0 * 1024.0):F2} GiB >= {config.MemoryHardLimitGiB:F2} GiB）";
-                            }
-                            else memLimitHits = 0;
-                        }
-
-                        if (triggerReason == null && config.DurationSeconds > 0 && config.MaxTotalDurationBufferSeconds > 0)
-                        {
-                            if (elapsedS >= config.DurationSeconds + config.MaxTotalDurationBufferSeconds)
-                                triggerReason = $"总运行时长超过安全上限（{elapsedS:F1}s >= {config.DurationSeconds + config.MaxTotalDurationBufferSeconds}s）";
-                        }
-
-                        if (triggerReason == null && config.MinFreeDiskGiB > 0 && sampleNum % 10 == 0)
-                        {
-                            try
-                            {
-                                var di = new DriveInfo(driveRoot);
-                                double freeGiB = di.AvailableFreeSpace / (1024.0 * 1024.0 * 1024.0);
-                                if (freeGiB < config.MinFreeDiskGiB)
-                                    triggerReason = $"磁盘可用空间不足（{freeGiB:F2} GiB < {config.MinFreeDiskGiB:F2} GiB）";
-                            }
-                            catch { }
-                        }
+                        string triggerReason = watchdog.Evaluate(shared, nowQpc, sumPriv, freeGiB);
 
                         if (triggerReason != null)
                         {
@@ -318,11 +277,7 @@ namespace VdeStress.Sampler
                             bool dumped = Win32Native.TryWriteMiniDump(targetPid, dumpPath, fullMemory: false);
                             File.AppendAllText(watchdogLogPath, $"[{nowUtc}] WATCHDOG_TRIGGERED: {triggerReason}; MiniDump={(dumped ? dumpPath : "FAILED")}\n");
 
-                            if (mmf != null)
-                            {
-                                shared.StateCode = (int)RunStateCode.WatchdogKilled;
-                                mmf.Write(ref shared);
-                            }
+                            mmf?.MarkWatchdogKilled();
 
                             Win32Native.KillProcessTree(targetPid);
                             watchdogResult.Triggered = true;
@@ -394,8 +349,8 @@ namespace VdeStress.Sampler
                     try
                     {
                         var gpu = VmAndHandleInspector.CaptureGpuMemoryMb(targetPid);
-                        Volatile.Write(ref _cachedGpuDedMb, gpu.DedicatedMb);
-                        Volatile.Write(ref _cachedGpuShMb, gpu.SharedMb);
+                        Volatile.Write(ref _cachedGpuDedMb, gpu?.DedicatedMb ?? double.NaN);
+                        Volatile.Write(ref _cachedGpuShMb, gpu?.SharedMb ?? double.NaN);
                     }
                     catch { }
                 }

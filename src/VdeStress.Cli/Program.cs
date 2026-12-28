@@ -56,6 +56,21 @@ namespace VdeStress.Cli
             string cmd = args[0].ToLowerInvariant();
             var opts = ParseArgs(args.Skip(1).ToArray());
 
+            // With --log-file the run owes nothing to whoever started it: closing the workbench cannot break a pipe,
+            // and a reopened workbench can pick up the log and, at the end, the exit code.
+            if (!opts.TryGetValue("log-file", out string logFile)) return Execute(cmd, opts);
+            using (var log = TextWriter.Synchronized(new StreamWriter(new FileStream(logFile, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete), new UTF8Encoding(false)) { AutoFlush = true }))
+            {
+                Console.SetOut(log);
+                Console.SetError(log);
+                int rc = Execute(cmd, opts);
+                File.WriteAllText(logFile + ".exit", rc.ToString(CultureInfo.InvariantCulture));
+                return rc;
+            }
+        }
+
+        private static int Execute(string cmd, Dictionary<string, string> opts)
+        {
             try
             {
                 switch (cmd)
@@ -124,6 +139,7 @@ namespace VdeStress.Cli
             if (opts.TryGetValue("step-seconds", out var ss) && int.TryParse(ss, out int ssv)) cfg.BisectStepSeconds = ssv;
             if (opts.TryGetValue("step-iter", out var si) && int.TryParse(si, out int siv)) cfg.BisectStepIterations = siv;
             if (opts.TryGetValue("symbol-path", out var sp)) cfg.SymbolPath = sp;
+            if (opts.TryGetValue("allowed-growth", out var ag) && double.TryParse(ag, NumberStyles.Float, CultureInfo.InvariantCulture, out double agv) && agv > 0) cfg.SlopeYellowMiBPerHour = agv;
             if (opts.ContainsKey("allow-side-effects")) cfg.AllowSideEffects = true;
             if (opts.ContainsKey("allow-concurrent")) cfg.AllowConcurrent = true;
             if (opts.ContainsKey("strict-child-exception")) cfg.StrictChildExceptionWhenAccept = true;
@@ -213,15 +229,36 @@ namespace VdeStress.Cli
                 Console.Error.WriteLine("缺少 --run-dir");
                 return ExitCodes.PreflightError;
             }
-            string metaPath = Path.Combine(runDir, "control-meta.json");
-            if (!File.Exists(metaPath))
+            if (!Directory.Exists(runDir))
             {
-                Console.Error.WriteLine("未找到运行控制元数据: " + metaPath);
+                Console.Error.WriteLine("结果目录不存在: " + runDir);
                 return ExitCodes.PreflightError;
             }
-            var meta = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(metaPath, Encoding.UTF8));
-            string mmfName = (string)meta["mmf_name"] ?? "";
-            int hostPid = meta["host_pid"] != null ? (int)meta["host_pid"] : 0;
+            if (File.Exists(Path.Combine(runDir, "analysis", "summary.json")))
+            {
+                Console.WriteLine("这次运行已经结束，不需要停止。");
+                return 0;
+            }
+
+            // A bisect session runs a series of trials under \t; the newest one is the live one.
+            string liveDir = runDir;
+            string trials = Path.Combine(runDir, "t");
+            if (Directory.Exists(trials))
+                liveDir = new DirectoryInfo(trials).GetDirectories().OrderByDescending(d => d.CreationTimeUtc).FirstOrDefault()?.FullName ?? runDir;
+
+            // Flag files first: they cover the phases in which no shared memory exists yet (inspection, copying, between trials).
+            File.WriteAllText(Path.Combine(runDir, "stop.flag"), DateTime.UtcNow.ToString("o"));
+            if (liveDir != runDir) File.WriteAllText(Path.Combine(liveDir, "stop.flag"), DateTime.UtcNow.ToString("o"));
+
+            string mmfName = "";
+            int hostPid = 0;
+            string metaPath = Path.Combine(liveDir, "control-meta.json");
+            if (File.Exists(metaPath))
+            {
+                var meta = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(metaPath, Encoding.UTF8));
+                mmfName = (string)meta["mmf_name"] ?? "";
+                hostPid = meta["host_pid"] != null ? (int)meta["host_pid"] : 0;
+            }
 
             if (opts.ContainsKey("force") && hostPid > 0)
             {
@@ -230,20 +267,18 @@ namespace VdeStress.Cli
                 return 0;
             }
 
-            try
+            if (mmfName.Length > 0)
             {
-                using (var mmf = SharedStateChannel.OpenExisting(mmfName))
+                try
                 {
-                    mmf.RequestStop();
-                    Console.WriteLine("已发送优雅停止信号（将等待当前轮结束后封存数据）。");
+                    using (var mmf = SharedStateChannel.OpenExisting(mmfName)) mmf.RequestStop();
+                    Console.WriteLine("已请求停止：当前这一轮跑完后保存数据并生成报告。");
                     return 0;
                 }
+                catch (FileNotFoundException) { } // not started yet, or already past the run; the flag file covers the former
             }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine("发送停止信号失败（进程可能已退出）: " + ex.Message);
-                return ExitCodes.PreflightError;
-            }
+            Console.WriteLine("已请求停止：压测还没有开始，准备步骤结束后退出。");
+            return 0;
         }
 
         private static int CmdAnalyze(Dictionary<string, string> opts)
@@ -375,6 +410,7 @@ namespace VdeStress.Cli
 用法:
   vde-stress preflight   --project <tolb> [--vde-root <dir>] [--target vde|mock] [--allow-side-effects]
   vde-stress run         --project <tolb> [--duration 18000] [--warmup 1200] [--out <dir>] [--config <json>]
+                         [--allowed-growth <MiB/时，默认 1>] [--fail-on-warn] [--log-file <path>]
   vde-stress diagnose    --project <tolb> [--duration 2400] [--warmup 300] [--from-run <dir>] [--symbol-path <pdb>]
   vde-stress bisect      --project <tolb> [--strategy auto|timeline|bisect] [--step-seconds 300] [--from-run <dir>]
   vde-stress status      --run-dir <dir>
@@ -383,7 +419,7 @@ namespace VdeStress.Cli
   vde-stress compare     --base <dirA> --target <dirB>
   vde-stress verify-mock [--out <dir>]
 
-退出码: 0=PASS, 1=WARN, 2=FAIL, 3=PREFLIGHT_ERROR, 4=USER_ABORTED, 5=WATCHDOG_KILLED, 10=DIAG_COMPLETED, 11=DIAG_PARTIAL");
+退出码: 0=PASS（时间太短时可能未评价泄漏，见报告；加 --fail-on-warn 则返回 2）, 1=WARN（含证据不足）, 2=FAIL, 3=PREFLIGHT_ERROR, 4=USER_ABORTED, 5=WATCHDOG_KILLED, 10=DIAG_COMPLETED, 11=DIAG_PARTIAL");
         }
 
         private static Dictionary<string, string> ParseArgs(string[] args)

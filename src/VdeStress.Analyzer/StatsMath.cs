@@ -108,8 +108,9 @@ namespace VdeStress.Analyzer
 
             if (n <= 2)
             {
-                res.HacCiLow = slope;
-                res.HacCiHigh = slope;
+                // Two points fit any line exactly; they say nothing about the error. NaN = "no interval".
+                res.HacCiLow = double.NaN;
+                res.HacCiHigh = double.NaN;
                 return res;
             }
 

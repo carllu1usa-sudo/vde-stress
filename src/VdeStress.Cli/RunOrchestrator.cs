@@ -84,7 +84,7 @@ namespace VdeStress.Cli
             return env;
         }
 
-        public static PreflightReport RunPreflight(StressConfig config, string tempDir)
+        public static PreflightReport RunPreflight(StressConfig config, string tempDir, string stopDir = null)
         {
             Directory.CreateDirectory(tempDir);
             string cfgPath = Path.Combine(tempDir, "preflight-config.json");
@@ -136,34 +136,35 @@ namespace VdeStress.Cli
             try
             {
                 string hostExe = ResolveToolExe("VdeStress.Host.exe");
-                var psi = new ProcessStartInfo(hostExe, $"--action preflight --config \"{cfgPath}\" --working-project \"{targetProj}\" --out \"{outPath}\"")
+                var psi = new ProcessStartInfo(hostExe, $"--action preflight --config \"{cfgPath}\" --working-project \"{targetProj}\" --out \"{outPath}\"");
+                var res = BoundedProcess.Run(psi, config.PreflightTimeoutSeconds, p => Win32Native.KillProcessTree(p.Id), () => IsStopRequested(stopDir));
+                if (res.Canceled)
                 {
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true
-                };
-                using (var p = Process.Start(psi))
-                {
-                    string stdout = p.StandardOutput.ReadToEnd();
-                    string stderr = p.StandardError.ReadToEnd();
-                    p.WaitForExit(120000);
-                    if (File.Exists(outPath))
-                    {
-                        var hostRep = Utilities.FromJson<PreflightReport>(File.ReadAllText(outPath, Encoding.UTF8));
-                        hostRep.Warnings.AddRange(pre.Warnings);
-                        hostRep.BlockingErrors.AddRange(pre.BlockingErrors);
-                        if (hostRep.SideEffects.Count > 0 && !config.AllowSideEffects)
-                        {
-                            hostRep.BlockingErrors.Add($"检出 {hostRep.SideEffects.Count} 项潜在外部副作用（如文件写入/硬件/通信），默认阻断。确认安全请加 --allow-side-effects。");
-                        }
-                        hostRep.Passed = hostRep.BlockingErrors.Count == 0;
-                        return hostRep;
-                    }
                     pre.Passed = false;
-                    pre.BlockingErrors.Add($"宿主预检未生成报告（ExitCode={p.ExitCode}）: {stderr} {stdout}");
+                    pre.BlockingErrors.Add("已按要求停止检查。");
                     return pre;
                 }
+                if (res.TimedOut)
+                {
+                    pre.Passed = false;
+                    pre.BlockingErrors.Add($"预检超时：{config.PreflightTimeoutSeconds} 秒内未完成只读解析，已终止宿主进程。请手动打开一次工程，确认没有授权或缺件弹窗。");
+                    return pre;
+                }
+                if (File.Exists(outPath))
+                {
+                    var hostRep = Utilities.FromJson<PreflightReport>(File.ReadAllText(outPath, Encoding.UTF8));
+                    hostRep.Warnings.AddRange(pre.Warnings);
+                    hostRep.BlockingErrors.AddRange(pre.BlockingErrors);
+                    if (hostRep.SideEffects.Count > 0 && !config.AllowSideEffects)
+                    {
+                        hostRep.BlockingErrors.Add($"检出 {hostRep.SideEffects.Count} 项潜在外部副作用（如文件写入/硬件/通信），默认阻断。确认安全请加 --allow-side-effects。");
+                    }
+                    hostRep.Passed = hostRep.BlockingErrors.Count == 0;
+                    return hostRep;
+                }
+                pre.Passed = false;
+                pre.BlockingErrors.Add($"宿主预检未生成报告（ExitCode={res.ExitCode}）: {res.StdErr} {res.StdOut}");
+                return pre;
             }
             finally
             {
@@ -213,6 +214,7 @@ namespace VdeStress.Cli
             string attrDir = Path.Combine(runDir, "attribution");
             Directory.CreateDirectory(logsDir);
             Directory.CreateDirectory(attrDir);
+            if (!skipPreflight) Console.WriteLine($"[会话] {runDir}"); // the workbench locates the live run by this line
 
             try
             {
@@ -224,9 +226,10 @@ namespace VdeStress.Cli
                 if (!skipPreflight)
                 {
                     string preTmpDir = Path.Combine(Path.GetTempPath(), "vdes_pre_" + Guid.NewGuid().ToString("N").Substring(0, 8));
-                    var preflight = RunPreflight(config, preTmpDir);
+                    var preflight = RunPreflight(config, preTmpDir, runDir);
                     try { Directory.Delete(preTmpDir, true); } catch { }
                     Utilities.WriteJsonAtomic(Path.Combine(runDir, "logs", "preflight.json"), preflight);
+                    if (IsStopRequested(runDir)) return StoppedBeforeStart(runDir, quiet);
                     if (!preflight.Passed)
                     {
                         foreach (var err in preflight.BlockingErrors)
@@ -282,6 +285,10 @@ namespace VdeStress.Cli
                 using (var mmf = SharedStateChannel.Create(mmfName))
                 using (var nativeOutLog = new RotatingLogWriter(Path.Combine(logsDir, "host-native.stdout"), 50L * 1024 * 1024, 4))
                 {
+                    // `stop` writes the flag file first and then signals the shared memory. Checking the file only after
+                    // the shared memory exists closes the gap in which a stop request could be lost.
+                    if (IsStopRequested(runDir)) return StoppedBeforeStart(runDir, quiet);
+
                     var initShared = mmf.Read();
                     initShared.QpcT0 = qpcT0;
                     mmf.Write(ref initShared);
@@ -378,6 +385,19 @@ namespace VdeStress.Cli
                     VmSnapshot vmWarmup = null;
                     HandleSnapshot hndWarmup = null;
                     long warmupQpc = qpcT0;
+
+                    // The Sampler owns the watchdog. If it ever dies, this process takes over the same rules
+                    // instead of waiting for a possibly hung Host forever.
+                    var backstop = new WatchdogPolicy(config, env.QpcFrequency);
+                    string backstopReason = null;
+                    void EnforceDeadlines()
+                    {
+                        if (backstopReason != null) return;
+                        string reason = backstop.Evaluate(mmf.Read(), Win32Native.GetQpcTicks(), null, null);
+                        if (reason == null || !samplerProc.HasExited || hostProc.HasExited) return;
+                        backstopReason = reason + "（采样器已提前退出，由控制端代为终止）";
+                        Win32Native.KillProcessTree(hostProc.Id);
+                    }
                     ManagedHeapDiffReport mgdDiffReport = null;
                     List<VmRegionDiffRecord> vmDiffs = null;
                     List<HandleTypeDiffRecord> hndDiffs = null;
@@ -391,6 +411,7 @@ namespace VdeStress.Cli
                             var waitHandles = new WaitHandle[] { evWarmupReady, evEndReady };
                             while (!hostProc.HasExited)
                             {
+                                EnforceDeadlines();
                                 int signaled = WaitHandle.WaitAny(waitHandles, 200);
                                 if (signaled == 0) // WarmupReady
                                 {
@@ -418,6 +439,7 @@ namespace VdeStress.Cli
                             // Wait for EndReady OR host exit
                             while (!hostProc.HasExited)
                             {
+                                EnforceDeadlines();
                                 if (sawEndAlready || evEndReady.WaitOne(200))
                                 {
                                     var vmEnd = VmAndHandleInspector.CaptureVmSnapshot(hostProc.Id);
@@ -442,7 +464,7 @@ namespace VdeStress.Cli
                             }
                         }
 
-                        hostProc.WaitForExit();
+                        while (!hostProc.WaitForExit(500)) EnforceDeadlines();
                         samplerProc.WaitForExit(15000);
                         if (!samplerProc.HasExited)
                         {
@@ -480,6 +502,11 @@ namespace VdeStress.Cli
                             session.WatchdogTriggerReason = (string)wd["Reason"] ?? "";
                             session.CrashDumpPath = (string)wd["DumpPath"] ?? "";
                         }
+                    }
+                    if (backstopReason != null)
+                    {
+                        session.FinalState = "WatchdogKilled";
+                        session.WatchdogTriggerReason = backstopReason;
                     }
 
                     if (hostExit < 0 && session.FinalState != "WatchdogKilled")
@@ -592,6 +619,15 @@ namespace VdeStress.Cli
                     machineMutex.Dispose();
                 }
             }
+        }
+
+        internal static bool IsStopRequested(string dir) =>
+            !string.IsNullOrEmpty(dir) && File.Exists(Path.Combine(dir, "stop.flag"));
+
+        private static (int, string, AnalysisSummary) StoppedBeforeStart(string runDir, bool quiet)
+        {
+            if (!quiet) Console.WriteLine("[停止] 在开始压测之前停止，没有生成报告。");
+            return (ExitCodes.UserAborted, runDir, null);
         }
 
         private static string TryReadCrashFaultModuleFromEventLog(int pid)

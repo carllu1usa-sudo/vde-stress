@@ -214,14 +214,10 @@ namespace VdeStress.Host
                 while (true)
                 {
                     // Check stop request via MMF
-                    if (mmf != null)
+                    if (mmf != null && mmf.IsStopRequested)
                     {
-                        var cur = mmf.Read();
-                        if (cur.StopRequested != 0)
-                        {
-                            abortedByUser = true;
-                            break;
-                        }
+                        abortedByUser = true;
+                        break;
                     }
 
                     double elapsedWall = (Win32Native.GetQpcTicks() - loopStartQpc) / (double)Math.Max(1, shared.QpcFreq);
@@ -405,6 +401,11 @@ namespace VdeStress.Host
             summary.FormalDataSealed = true;
             summary.FinalState = abortedByUser ? "Aborted" : "Completed";
 
+            // Persist the sealed result NOW: if attribution / Dispose() below hangs and the watchdog has to kill us,
+            // the measured data must still say how the measurement itself ended.
+            summary.EndUtc = DateTime.UtcNow.ToString("o");
+            Utilities.WriteJsonAtomic(Path.Combine(dataDir, "session-summary.json"), summary);
+
             shared.FormalSealed = 1;
             shared.StateCode = (int)(abortedByUser ? RunStateCode.Aborted : RunStateCode.FormalSealed);
             shared.LastHeartbeatQpc = Win32Native.GetQpcTicks();
@@ -511,6 +512,13 @@ namespace VdeStress.Host
                     SignalAndWaitController(syncPrefix, "EndReady", "EndContinue");
                 }
 
+                // Dispose() of a third-party ToolBlock is the step most likely to hang: save what we have first
+                // (no Breakdown yet - it needs the post-release checkpoints).
+                Utilities.WriteJsonAtomic(Path.Combine(attrDir, "attribution-layers.json"),
+                    new AttributionLayersReport { Mode = layers.Mode, Checkpoints = layers.Checkpoints, Breakdown = null });
+                shared.LastHeartbeatQpc = Win32Native.GetQpcTicks();
+                mmf?.Write(ref shared);
+
                 // Stage 2a: Explicit Dispose of ToolBlock
                 adapter.Dispose();
                 layers.Checkpoints.Add(CaptureCheckpoint("Stage2a_PostDispose", seq, forcedGc: false, note: "显式调用 ToolBlock.Dispose() 后"));
@@ -572,8 +580,6 @@ namespace VdeStress.Host
 
             var clr = VmAndHandleInspector.CaptureClrCounters(selfPid);
             long managedLive = GC.GetTotalMemory(false);
-            double gpuDedMb = 0.0;
-
             return new LayerCheckpoint
             {
                 Stage = stage,
@@ -590,7 +596,7 @@ namespace VdeStress.Host
                 GdiObjects = (int)gdi,
                 UserObjects = (int)usr,
                 ThreadCount = threadCount,
-                GpuDedicatedMb = gpuDedMb,
+                GpuDedicatedMb = null, // not measured in-process; the external sampler owns GPU memory
                 Gen0Count = GC.CollectionCount(0),
                 Gen1Count = GC.CollectionCount(1),
                 Gen2Count = GC.CollectionCount(2),
@@ -628,7 +634,7 @@ namespace VdeStress.Host
             b.Bucket6_HandleDelta = s1.HandleCount - warm.HandleCount;
             b.Bucket6_GdiDelta = s1.GdiObjects - warm.GdiObjects;
             b.Bucket6_UserDelta = s1.UserObjects - warm.UserObjects;
-            b.Bucket6_GpuDedicatedDeltaMiB = s1.GpuDedicatedMb - warm.GpuDedicatedMb;
+            b.Bucket6_GpuDedicatedDeltaMiB = null; // filled offline from the sampler's GPU series, if it exists
 
             // Determine primary suspect
             double postGcPrivateDeltaMiB = (s1.PrivateBytes - warm.PrivateBytes) / MiB;
@@ -636,7 +642,7 @@ namespace VdeStress.Host
                 - Math.Max(0, b.Bucket2_ManagedLiveGrowthMiB)
                 - Math.Max(0, b.Bucket3_ClrRetainedOrFragmentedMiB);
 
-            if (b.NetPrivateGrowthSinceWarmupMiB < 1.0 && b.Bucket6_HandleDelta < 50 && b.Bucket6_GpuDedicatedDeltaMiB < 16)
+            if (b.NetPrivateGrowthSinceWarmupMiB < 1.0 && b.Bucket6_HandleDelta < 50)
             {
                 b.PrimarySuspectCategory = "无显著内存增长";
                 b.SummaryChinese = $"预热后私有提交净变 {b.NetPrivateGrowthSinceWarmupMiB:+0.00;-0.00;0.00} MiB；释放 ToolBlock 后回收原生工作内存 {b.Bucket4_ToolBlockBoundNativeMiB:F2} MiB，未见显著泄漏。";

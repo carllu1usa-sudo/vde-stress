@@ -171,13 +171,14 @@ namespace VdeStress.Analyzer
                 double tStart = steadySamples[0].ElapsedSeconds;
                 double tEnd = steadySamples[steadySamples.Count - 1].ElapsedSeconds;
                 double steadySpanS = Math.Max(0.0, tEnd - tStart);
+                summary.SteadySpanSeconds = steadySpanS;
 
                 // Adaptive window size if run is much shorter than default 300s (e.g. 5-120s smoke/mock tests)
                 double winS = cfg.TroughWindowSeconds;
                 if (steadySpanS < winS * 3.0 && steadySpanS >= 2.0)
                 {
                     winS = Math.Max(0.5, steadySpanS / 6.0);
-                    summary.NotesAndLimitations.Add($"稳态跨度（{steadySpanS:F1}s）不足以划分 3 个默认 {cfg.TroughWindowSeconds}s 谷底窗，短跑自动缩窗为 {winS:F2}s 以观察趋势。");
+                    summary.NotesAndLimitations.Add($"稳态跨度（{steadySpanS:F1}s）不足以划分 3 个默认 {cfg.TroughWindowSeconds}s 谷底窗，图上改用 {winS:F2}s 窗口，仅供观察，不据此判定趋势。");
                 }
 
                 int winIdx = 0;
@@ -386,7 +387,7 @@ namespace VdeStress.Analyzer
             summary.TotalScalarToleranceViolations = totalViolations;
 
             // ===== 5. Attribution Summary & Coverage =====
-            ComputeAttributionSummary(summary);
+            ComputeAttributionSummary(summary, raw, cfg);
 
             // ===== 6. Multi-dimensional Independent Verdicts & Exit Code =====
             EvaluateVerdictsAndExitCode(summary, raw, cfg);
@@ -486,10 +487,9 @@ namespace VdeStress.Analyzer
             return intervals;
         }
 
-        private static void ComputeAttributionSummary(AnalysisSummary summary)
+        private static void ComputeAttributionSummary(AnalysisSummary summary, LoadedRunData raw, StressConfig cfg)
         {
             var sb = new StringBuilder();
-            double coverage = 100.0;
 
             // Offline re-evaluation of Mode A 6-bucket breakdown using steady trough floor & PostLoad managed baseline
             // (eliminates false negative managed delta when WarmupEnd landed on a pre-GC sawtooth peak!)
@@ -530,42 +530,49 @@ namespace VdeStress.Analyzer
                     b.Bucket6_HandleDelta = s1.HandleCount - warm.HandleCount;
                     b.Bucket6_GdiDelta = s1.GdiObjects - warm.GdiObjects;
                     b.Bucket6_UserDelta = s1.UserObjects - warm.UserObjects;
-                    b.Bucket6_GpuDedicatedDeltaMiB = s1.GpuDedicatedMb - warm.GpuDedicatedMb;
+                    b.Bucket6_GpuDedicatedDeltaMiB = GpuGrowthMiB(raw.Resources);
 
                     double estNativeGrowthMiB = Math.Max(0.0, trueNetFloorGrowthMiB - Math.Max(0.0, b.Bucket2_ManagedLiveGrowthMiB) - Math.Max(0.0, b.Bucket3_ClrRetainedOrFragmentedMiB));
                     string disposeWarn = (postLoad != null && (postLoad.PrivateBytes - cold.PrivateBytes) > 200 * MiB && b.Bucket4_ToolBlockBoundNativeMiB < 5.0)
-                        ? $" ⚠ 另外发现：调用 ToolBlock.Dispose() 并清空引用后仅回落 {b.Bucket4_ToolBlockBoundNativeMiB:F2} MiB（{s2b.PrivateBytes / MiB:F1} MiB 工程内存未释放），说明 VDE 内部存在强引用或未级联释放。"
+                        ? $"另外，关闭工程后只退回 {b.Bucket4_ToolBlockBoundNativeMiB:F1} MiB，工程占用的内存几乎没有释放，反复开关工程会累积。"
                         : "";
 
-                    if (trueNetFloorGrowthMiB < 1.0 && b.Bucket6_HandleDelta < 50 && b.Bucket6_GpuDedicatedDeltaMiB < 16)
+                    if (trueNetFloorGrowthMiB < 1.0 && b.Bucket6_HandleDelta < 50 && !(b.Bucket6_GpuDedicatedDeltaMiB >= 16))
                     {
                         b.PrimarySuspectCategory = "无显著内存增长";
-                        b.SummaryChinese = $"预热稳态底盘净变 {trueNetFloorGrowthMiB:+0.00;-0.00;0.00} MiB；释放工程后回落 {b.Bucket4_ToolBlockBoundNativeMiB:F2} MiB，未见显著泄漏。{disposeWarn}";
+                        b.SummaryChinese = $"强制回收后，内存比预热结束时变化 {trueNetFloorGrowthMiB:+0.0;-0.0;0.0} MiB，没有明显增长。{disposeWarn}";
+                    }
+                    else if (warmWasPreGc && b.Bucket2_ManagedLiveGrowthMiB > trueNetFloorGrowthMiB * ConflictRatio + 1.0)
+                    {
+                        // The managed figure is measured from project load, the net figure from the end of warm-up.
+                        // Caches filled during warm-up then look like a managed leak larger than the total growth.
+                        b.PrimarySuspectCategory = "无法判定（口径冲突）";
+                        b.SummaryChinese = $"预热后总共只增长 {trueNetFloorGrowthMiB:+0.00;-0.00;0.00} MiB，C# 存活对象却显示增加 {b.Bucket2_ManagedLiveGrowthMiB:+0.00;-0.00;0.00} MiB。后者从加载工程时算起，包含预热阶段填充的缓存，不能据此认定 C# 泄漏。追因模式会用同一基线重新测量。{disposeWarn}";
                     }
                     else if (b.Bucket2_ManagedLiveGrowthMiB >= Math.Max(2.0, trueNetFloorGrowthMiB * 0.5))
                     {
                         b.PrimarySuspectCategory = "C# 托管存活对象泄漏（Managed Leak）";
-                        b.SummaryChinese = $"稳态底盘净增 {trueNetFloorGrowthMiB:+0.00;-0.00;0.00} MiB，其中强制 GC 后 C# 存活对象净增 {b.Bucket2_ManagedLiveGrowthMiB:+0.00;-0.00;0.00} MiB（主导源），请运行模式 B 查看 ClrMD 引用链。{disposeWarn}";
+                        b.SummaryChinese = $"强制回收后，内存仍比预热结束时多 {trueNetFloorGrowthMiB:F1} MiB，其中 C# 存活对象占 {b.Bucket2_ManagedLiveGrowthMiB:F1} MiB，是主要来源。{disposeWarn}";
                     }
                     else if (estNativeGrowthMiB >= 2.0 && b.Bucket3_ClrRetainedOrFragmentedMiB >= 2.0)
                     {
                         b.PrimarySuspectCategory = "复合增长：C++ 底层原生内存 + .NET CLR 保留/碎片段";
-                        b.SummaryChinese = $"强制完整 GC 后稳态底盘仍净增 {trueNetFloorGrowthMiB:+0.00;-0.00;0.00} MiB（{earlyFloorMiB:F1} → {s1.PrivateBytes / MiB:F1} MiB），排除了句柄泄漏（{b.Bucket6_HandleDelta:+0;-0;0}）与 C# 存活对象泄漏（仅 {b.Bucket2_ManagedLiveGrowthMiB:+0.00;-0.00;0.00} MiB）。净增由两部分组成：① .NET CLR 已提交段膨胀约 +{b.Bucket3_ClrRetainedOrFragmentedMiB:F1} MiB（大对象堆/保留段未退回）；② C++ 底层原生内存持续净增约 +{estNativeGrowthMiB:F1} MiB。建议运行 30 分钟模式 B（管理员）定位具体 C++ DLL 与调用栈！{disposeWarn}";
+                        b.SummaryChinese = $"强制回收后，内存仍比预热结束时多 {trueNetFloorGrowthMiB:F1} MiB。C# 存活对象只变化 {b.Bucket2_ManagedLiveGrowthMiB:+0.0;-0.0;0.0} MiB，不是主要来源；C++ 原生内存约 +{estNativeGrowthMiB:F1} MiB，.NET 保留的空闲段约 +{b.Bucket3_ClrRetainedOrFragmentedMiB:F1} MiB。{disposeWarn}";
                     }
                     else if (estNativeGrowthMiB >= 2.0)
                     {
                         b.PrimarySuspectCategory = "C++ 底层原生内存持续增长（Native Leak）";
-                        b.SummaryChinese = $"强制 GC 后稳态底盘仍净增 {trueNetFloorGrowthMiB:+0.00;-0.00;0.00} MiB；C# 存活对象基本稳定（{b.Bucket2_ManagedLiveGrowthMiB:+0.00;-0.00;0.00} MiB），主要增长约 +{estNativeGrowthMiB:F1} MiB 来自 C++ 原生内存，建议运行模式 B（管理员）抓取 ETW 调用栈定位具体 DLL。{disposeWarn}";
+                        b.SummaryChinese = $"强制回收后，内存仍比预热结束时多 {trueNetFloorGrowthMiB:F1} MiB。C# 存活对象基本不变（{b.Bucket2_ManagedLiveGrowthMiB:+0.0;-0.0;0.0} MiB），约 +{estNativeGrowthMiB:F1} MiB 来自 C++ 原生内存。{disposeWarn}";
                     }
                     else if (b.Bucket3_ClrRetainedOrFragmentedMiB >= 2.0)
                     {
                         b.PrimarySuspectCategory = ".NET CLR 保留/碎片托管段（LOH Fragmentation）";
-                        b.SummaryChinese = $"C# 存活对象仅变 {b.Bucket2_ManagedLiveGrowthMiB:+0.00;-0.00;0.00} MiB，但 CLR 已提交段增长 +{b.Bucket3_ClrRetainedOrFragmentedMiB:F1} MiB，疑似大对象堆（LOH）碎片化导致已释放段未退回系统。{disposeWarn}";
+                        b.SummaryChinese = $"C# 存活对象只变化 {b.Bucket2_ManagedLiveGrowthMiB:+0.0;-0.0;0.0} MiB，但 .NET 保留的空闲段多了 {b.Bucket3_ClrRetainedOrFragmentedMiB:F1} MiB，可能是大数组频繁申请造成的碎片。{disposeWarn}";
                     }
                     else
                     {
                         b.PrimarySuspectCategory = "系统句柄 / 其他资源增长";
-                        b.SummaryChinese = $"内核句柄净增 {b.Bucket6_HandleDelta:+0;-0;0}（GDI {b.Bucket6_GdiDelta:+0;-0;0}, USER {b.Bucket6_UserDelta:+0;-0;0}），请核查句柄明细。{disposeWarn}";
+                        b.SummaryChinese = $"内存变化不大，但系统句柄多了 {b.Bucket6_HandleDelta} 个（GDI {b.Bucket6_GdiDelta:+0;-0;0}，USER {b.Bucket6_UserDelta:+0;-0;0}）。{disposeWarn}";
                     }
 
                     summary.AttributionLayers.Breakdown = b;
@@ -576,25 +583,6 @@ namespace VdeStress.Analyzer
             {
                 var b = summary.AttributionLayers.Breakdown;
                 sb.AppendLine($"【第一层六维拆账】主疑似大类：{b.PrimarySuspectCategory}。{b.SummaryChinese}");
-                double netGrowth = b.NetPrivateGrowthSinceWarmupMiB;
-                if (netGrowth > 1.0)
-                {
-                    double explained = 0;
-                    if (summary.ManagedHeapDiff != null && summary.ManagedHeapDiff.NetManagedDeltaBytes > 0)
-                        explained += summary.ManagedHeapDiff.NetManagedDeltaBytes / MiB;
-                    else if (b.Bucket2_ManagedLiveGrowthMiB > 0)
-                        explained += b.Bucket2_ManagedLiveGrowthMiB;
-
-                    if (summary.NativeAllocTop != null && summary.NativeAllocTop.AttributedNativeBytes > 0)
-                        explained += summary.NativeAllocTop.AttributedNativeBytes / MiB;
-                    else if (summary.VmRegionDiffs.Count > 0)
-                        explained += summary.VmRegionDiffs.Where(v => v.DeltaBytes > 0 && (v.Category == "WindowsHeap" || v.Category == "VirtualAllocPrivate")).Sum(v => v.DeltaBytes) / MiB;
-
-                    if (b.Bucket3_ClrRetainedOrFragmentedMiB > 0) explained += b.Bucket3_ClrRetainedOrFragmentedMiB;
-
-                    // Note: in Mode A without ETW, if native growth dominates, coverage reflects that Layer-1 localized the category while Layer-2 (Mode B) is needed for DLL stack
-                    coverage = Math.Min(100.0, Math.Max(0.0, 100.0 * explained / netGrowth));
-                }
             }
 
             if (summary.ManagedHeapDiff != null && summary.ManagedHeapDiff.TopGrowingTypes.Count > 0)
@@ -631,8 +619,75 @@ namespace VdeStress.Analyzer
                     sb.AppendLine($"【第三层工具时间线定位】Top 可疑工具：{string.Join("；", topTools.Select(t => $"{t.ToolPath} (+{t.TotalAttributedBytes / MiB:F2} MiB, {t.PrimaryCause})"))}");
             }
 
-            summary.AttributionCoveragePct = coverage;
+            GradeAttribution(summary, cfg);
             summary.AttributionSummaryChinese = sb.ToString().Trim();
+        }
+
+        private const double ConflictRatio = 1.2;
+
+        /// <summary>
+        /// Separates "traced to code" from "sorted into a memory category". Only the former counts as coverage.
+        /// Region totals (VirtualQueryEx) overlap the CLR heap, so they never add up with the managed figures.
+        /// </summary>
+        private static void GradeAttribution(AnalysisSummary summary, StressConfig cfg)
+        {
+            summary.AttributionCoveragePct = null;
+            summary.CategoryExplainedPct = null;
+            summary.AttributionEvidenceLevel = AttributionEvidence.NotEvaluated;
+
+            var bisect = summary.ToolBisect;
+            if (bisect != null && bisect.CounterProofVerified && bisect.SuspectedTools.Count > 0 && bisect.BaselineRateBytesPerRun > 0)
+            {
+                // Tool-level localisation has its own direct measurement: how much growth vanished once the suspects were off.
+                double removed = bisect.BaselineRateBytesPerRun - Math.Max(0.0, bisect.CounterProofRateBytesPerRun);
+                summary.AttributionCoveragePct = Math.Max(0.0, 100.0 * removed / bisect.BaselineRateBytesPerRun);
+                summary.AttributionEvidenceLevel = AttributionEvidence.Located;
+                return;
+            }
+
+            var b = summary.AttributionLayers?.Breakdown;
+            if (b == null || string.IsNullOrEmpty(b.PrimarySuspectCategory)) return;
+            double net = b.NetPrivateGrowthSinceWarmupMiB;
+            if (net <= 1.0) return; // nothing grew: there is no coverage to report, not "100%"
+
+            double locatedManaged = 0;
+            if (summary.ManagedHeapDiff != null)
+            {
+                double types = summary.ManagedHeapDiff.TopGrowingTypes.Where(t => t.BytesDelta > 0).Sum(t => t.BytesDelta) / MiB;
+                locatedManaged = Math.Min(types, Math.Max(0.0, summary.ManagedHeapDiff.NetManagedDeltaBytes / MiB));
+            }
+            double locatedNative = summary.NativeAllocTop == null ? 0
+                : summary.NativeAllocTop.TopSources.Where(HasCodeLocation).Sum(x => Math.Max(0L, x.NetBytes)) / MiB;
+
+            double located = 100.0 * (locatedManaged + locatedNative) / net;
+            double category = 100.0 * (Math.Max(0.0, b.Bucket2_ManagedLiveGrowthMiB) + Math.Max(0.0, b.Bucket3_ClrRetainedOrFragmentedMiB)) / net;
+            summary.CategoryExplainedPct = category;
+            summary.AttributionCoveragePct = located;
+
+            double worst = Math.Max(located, category);
+            if (worst > ConflictRatio * 100.0 && (worst / 100.0 - 1.0) * net > 1.0)
+            {
+                summary.AttributionEvidenceLevel = AttributionEvidence.Conflict;
+                summary.AttributionConflictNote = $"各项相加是实际净增的 {worst:F0}%，说明测量基线不一致或有重复计数，归因数字不可采信。";
+            }
+            else if (located >= cfg.AttributionCoverageWarnPct)
+                summary.AttributionEvidenceLevel = AttributionEvidence.Located;
+            else
+                summary.AttributionEvidenceLevel = AttributionEvidence.CategoryOnly;
+        }
+
+        internal static bool HasCodeLocation(NativeAllocSource s) =>
+            s.CallStack != null && s.CallStack.Count > 0
+            || (!string.IsNullOrEmpty(s.ModuleName) && !s.ModuleName.StartsWith("(", StringComparison.Ordinal)
+                && !s.ModuleName.Equals("Unknown", StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>Median of the first vs last tenth of the sampled GPU series; null when it was never collected.</summary>
+        private static double? GpuGrowthMiB(List<ResourceSample> resources)
+        {
+            var v = resources.Where(r => r.GpuDedicatedMb.HasValue && r.Iteration >= 1).Select(r => r.GpuDedicatedMb.Value).ToList();
+            if (v.Count < 10) return null;
+            int k = Math.Max(3, v.Count / 10);
+            return StatsMath.Median(v.Skip(v.Count - k).ToList()) - StatsMath.Median(v.Take(k).ToList());
         }
 
         private static void EvaluateVerdictsAndExitCode(AnalysisSummary summary, LoadedRunData raw, StressConfig cfg)
@@ -694,60 +749,61 @@ namespace VdeStress.Analyzer
             }
             summary.Verdicts.Add(new DimensionVerdict { Dimension = "内存安全水位", Status = memSafeStatus, Reason = memSafeReason, Evidence = $"P50={summary.SteadyP50PrivateMiB:F1} MiB, Max={summary.SteadyMaxPrivateMiB:F1} MiB" });
 
-            // 3. 内存增长趋势 (v1.2 dual gate: HAC 95% CI > 0 AND materiality threshold)
-            bool ciPositive = summary.HacCiLowMiBPerHour > 0;
-            bool slopeMaterial = summary.HacSlopeMiBPerHour >= cfg.SlopeYellowMiBPerHour;
-            bool plateauYellow = summary.EarlyLatePlateauComparable && summary.EarlyLateDeltaPct >= cfg.PlateauYellowPct && summary.EarlyLateDeltaMiB >= 1.0;
-            bool plateauRed = summary.EarlyLatePlateauComparable && summary.EarlyLateDeltaPct >= cfg.PlateauRedPct && summary.EarlyLateDeltaMiB >= 4.0;
-            bool projected24hOom = ciPositive && (summary.SteadyP50PrivateMiB + summary.HacSlopeMiBPerHour * 24.0) >= hardLimitMiB;
-
-            // Also consider handle leak (Bucket 6)
+            // 3. 内存增长趋势: four-way decision, see TrendJudge
             int handleDelta = summary.AttributionLayers?.Breakdown?.Bucket6_HandleDelta ?? 0;
-
-            string trendStatus = "GREEN";
-            string trendReason = $"谷底斜率 {summary.HacSlopeMiBPerHour:+0.00;-0.00} MiB/h（HAC 95% CI [{summary.HacCiLowMiBPerHour:F2}, {summary.HacCiHighMiBPerHour:F2}]），未见持续显著上升。";
-            if ((ciPositive && (plateauRed || projected24hOom)) || handleDelta >= 500)
+            var (trendStatus, trendReason) = TrendJudge.Judge(summary, cfg, hardLimitMiB);
+            if (handleDelta >= 500)
             {
-                trendStatus = "RED";
-                trendReason = handleDelta >= 500
-                    ? $"检测到显著句柄泄漏（+{handleDelta}），且/或私有内存显著上升（斜率 {summary.HacSlopeMiBPerHour:+0.00} MiB/h，早末增幅 {summary.EarlyLateDeltaPct:+0.00}%）。"
-                    : $"自然谷底呈统计显著上升（HAC CI 下界 > 0），且早末增幅 {summary.EarlyLateDeltaPct:+0.00}% 超红线（{cfg.PlateauRedPct}%）或 24h 外推触及硬上限。";
-                anyRed = true;
+                trendStatus = VerdictStatus.Red;
+                trendReason = $"系统句柄净增 {handleDelta} 个，存在句柄泄漏。" + trendReason;
             }
-            else if ((ciPositive && (slopeMaterial || plateauYellow)) || handleDelta >= 50)
+            else if (handleDelta >= 50 && trendStatus != VerdictStatus.Red)
             {
-                trendStatus = "YELLOW";
-                trendReason = handleDelta >= 50
-                    ? $"句柄持续增加（+{handleDelta}），请核查 handles-diff.csv。"
-                    : $"自然谷底呈统计显著温和上升（HAC 斜率 {summary.HacSlopeMiBPerHour:+0.00} MiB/h，早末 {summary.EarlyLateDeltaMiB:+0.00} MiB / {summary.EarlyLateDeltaPct:+0.00}%），建议执行模式 B/C 归因。";
-                anyYellow = true;
+                trendStatus = VerdictStatus.Yellow;
+                trendReason = $"系统句柄净增 {handleDelta} 个，请核查句柄明细。" + trendReason;
             }
+            anyRed |= trendStatus == VerdictStatus.Red;
+            anyYellow |= trendStatus == VerdictStatus.Yellow || trendStatus == VerdictStatus.Inconclusive;
+            // "Not evaluated" keeps exit code 0 (a smoke run did its job) unless the caller asked for strictness.
+            anyYellow |= trendStatus == VerdictStatus.NotEvaluated && cfg.FailOnWarn;
             summary.Verdicts.Add(new DimensionVerdict
             {
                 Dimension = "内存增长趋势",
                 Status = trendStatus,
                 Reason = trendReason,
-                Evidence = $"HAC={summary.HacSlopeMiBPerHour:F2} [{summary.HacCiLowMiBPerHour:F2},{summary.HacCiHighMiBPerHour:F2}], Theil-Sen={summary.TheilSenSlopeMiBPerHour:F2}, R²={summary.OlsR2:F3}"
+                Evidence = summary.TrendEvaluated
+                    ? $"HAC={summary.HacSlopeMiBPerHour:F2} [{summary.HacCiLowMiBPerHour:F2}, {summary.HacCiHighMiBPerHour:F2}], Theil-Sen={summary.TheilSenSlopeMiBPerHour:F2}, 窗口={summary.ValidTroughWindows}"
+                    : $"窗口={summary.ValidTroughWindows}/{cfg.TrendMinWindows}, 稳态={summary.SteadySpanSeconds:F0}s/{cfg.TrendMinSpanSeconds}s"
             });
 
-            // 4. 内存增长归因状态
-            string attrStatus = "GREEN";
-            string attrReason = "无显著增长或已完成归因拆解。";
-            if (trendStatus != "GREEN")
+            // 4. 内存增长归因
+            string attrStatus, attrReason;
+            string category = summary.AttributionLayers?.Breakdown?.PrimarySuspectCategory ?? "";
+            string coverageText = summary.AttributionCoveragePct.HasValue ? $"{summary.AttributionCoveragePct:F0}%" : "未评价";
+            switch (summary.AttributionEvidenceLevel)
             {
-                if (summary.AttributionCoveragePct < cfg.AttributionCoverageWarnPct)
-                {
-                    attrStatus = "YELLOW";
-                    attrReason = $"归因覆盖率 {summary.AttributionCoveragePct:F1}% 低于 {cfg.AttributionCoverageWarnPct:F0}% 告警线，存在未完全解释的增长来源。";
-                    anyYellow = true;
-                }
-                else
-                {
-                    attrStatus = "INFO";
-                    attrReason = $"已完成增长归因（覆盖率 {summary.AttributionCoveragePct:F1}%）：{summary.AttributionLayers?.Breakdown?.PrimarySuspectCategory ?? "见归因专章"}";
-                }
+                case AttributionEvidence.Located:
+                    attrStatus = VerdictStatus.Info;
+                    attrReason = summary.ToolBisect != null && summary.ToolBisect.CounterProofVerified
+                        ? $"已定位到工具：禁用可疑工具后，{coverageText} 的增长消失。"
+                        : $"已有 {coverageText} 的净增长定位到具体类型或调用栈。主要类别：{category}。";
+                    break;
+                case AttributionEvidence.Conflict:
+                    attrStatus = VerdictStatus.Inconclusive;
+                    attrReason = summary.AttributionConflictNote;
+                    break;
+                case AttributionEvidence.CategoryOnly:
+                    attrStatus = VerdictStatus.Inconclusive;
+                    attrReason = $"只知道大类（{category}），能对应到具体代码的部分只有 {coverageText}。";
+                    break;
+                default:
+                    attrStatus = VerdictStatus.NotEvaluated;
+                    attrReason = summary.AttributionLayers?.Breakdown == null
+                        ? "没有拆账数据（运行中途被终止、崩溃，或关闭了拆账），无法说明内存去向。"
+                        : "预热后内存没有明显净增，没有需要归因的增长。";
+                    break;
             }
-            summary.Verdicts.Add(new DimensionVerdict { Dimension = "内存增长归因", Status = attrStatus, Reason = attrReason, Evidence = $"覆盖率={summary.AttributionCoveragePct:F1}%" });
+            summary.Verdicts.Add(new DimensionVerdict { Dimension = "内存增长归因", Status = attrStatus, Reason = attrReason, Evidence = $"定位到代码={coverageText}, 证据等级={summary.AttributionEvidenceLevel}" });
 
             // 5. 速度与慢态 / 持续性能退化
             string speedStatus = "GREEN";
@@ -794,7 +850,8 @@ namespace VdeStress.Analyzer
                 }
                 else
                 {
-                    bool partial = summary.AttributionCoveragePct < cfg.AttributionCoverageWarnPct
+                    bool nothingToAttribute = summary.AttributionLayers?.Breakdown != null && summary.AttributionEvidenceLevel == AttributionEvidence.NotEvaluated;
+                    bool partial = (summary.AttributionEvidenceLevel != AttributionEvidence.Located && !nothingToAttribute)
                         || (summary.NativeAllocTop != null && !summary.NativeAllocTop.IsElevated && summary.AttributionLayers?.Breakdown?.NetPrivateGrowthSinceWarmupMiB > 1.0);
                     summary.RecommendedExitCode = partial ? ExitCodes.DiagPartial : ExitCodes.DiagCompleted;
                 }
@@ -818,6 +875,70 @@ namespace VdeStress.Analyzer
             else
             {
                 summary.RecommendedExitCode = ExitCodes.Pass;
+            }
+
+            summary.NextSteps = NextStepAdvisor.Suggest(summary, cfg);
+            SetOverall(summary);
+        }
+
+        private static readonly string[] SeverityOrder =
+        {
+            VerdictStatus.Red, VerdictStatus.Yellow, VerdictStatus.Inconclusive, VerdictStatus.NotEvaluated
+        };
+
+        private static void SetOverall(AnalysisSummary s)
+        {
+            // For the overall line, "nothing to attribute" is not a gap; an unevaluated trend is.
+            var relevant = s.Verdicts.Where(v => !(v.Dimension == "内存增长归因" && (v.Status == VerdictStatus.NotEvaluated || v.Status == VerdictStatus.Inconclusive))).ToList();
+            s.OverallStatus = SeverityOrder.FirstOrDefault(st => relevant.Any(v => v.Status == st)) ?? VerdictStatus.Green;
+            if (!s.IsFormalAcceptanceEligible && s.OverallStatus != VerdictStatus.Red)
+            {
+                // A diagnostic run is asked "where does it come from", not "does it pass".
+                switch (s.AttributionEvidenceLevel)
+                {
+                    case AttributionEvidence.Located: s.OverallStatus = VerdictStatus.Info; s.OverallHeadline = "找到了内存增长的来源"; return;
+                    case AttributionEvidence.CategoryOnly: s.OverallStatus = VerdictStatus.Inconclusive; s.OverallHeadline = "只查到增长属于哪一类内存，没有查到具体代码"; return;
+                    case AttributionEvidence.Conflict: s.OverallStatus = VerdictStatus.Inconclusive; s.OverallHeadline = "测量数字互相矛盾，不能确定增长来源"; return;
+                    default: s.OverallStatus = VerdictStatus.NotEvaluated; s.OverallHeadline = "这次运行没有出现需要追查的内存增长"; return;
+                }
+            }
+
+            var hits = relevant.Where(v => v.Status == s.OverallStatus).Select(v => HeadlineFor(v.Dimension, s)).ToList();
+            string list = string.Join("，", hits);
+            switch (s.OverallStatus)
+            {
+                case VerdictStatus.Red:
+                case VerdictStatus.Yellow: s.OverallHeadline = list; break;
+                case VerdictStatus.Inconclusive: s.OverallHeadline = "证据不足，还不能判断内存是否泄漏"; break;
+                case VerdictStatus.NotEvaluated: s.OverallHeadline = "运行正常，但时间太短，没有评价内存是否泄漏"; break;
+                default: s.OverallHeadline = "全部通过"; break;
+            }
+        }
+
+        private static string HeadlineFor(string dim, AnalysisSummary s)
+        {
+            switch (dim)
+            {
+                case "稳定性": return s.FinalState == "WatchdogKilled" ? "运行超时或超限，被强制终止" : "运行不稳定";
+                case "内存安全水位": return "内存峰值过高";
+                case "内存增长趋势": return s.AttributionLayers?.Breakdown?.Bucket6_HandleDelta >= 50 ? "系统资源在持续增长" : "内存在持续增长";
+                case "速度与阶段慢态": return "算法变慢";
+                case "结果一致性": return "算法结果前后不一致";
+                default: return FriendlyDimension(dim);
+            }
+        }
+
+        public static string FriendlyDimension(string dim)
+        {
+            switch (dim)
+            {
+                case "稳定性": return "运行稳定性";
+                case "内存安全水位": return "内存峰值";
+                case "内存增长趋势": return "内存是否泄漏";
+                case "内存增长归因": return "增长来源";
+                case "速度与阶段慢态": return "算法耗时";
+                case "结果一致性": return "算法结果";
+                default: return dim;
             }
         }
 
@@ -959,6 +1080,13 @@ namespace VdeStress.Analyzer
             return list;
         }
 
+        private static double? ParseGpu(string cell, bool legacy)
+        {
+            if (string.IsNullOrWhiteSpace(cell)) return null;
+            double v = ParseDouble(cell);
+            return legacy && v == 0.0 ? (double?)null : v;
+        }
+
         private static List<ResourceSample> ReadResourcesCsv(string path)
         {
             var list = new List<ResourceSample>();
@@ -967,6 +1095,8 @@ namespace VdeStress.Analyzer
                 string header = sr.ReadLine();
                 if (header == null) return list;
                 var map = HeaderMap(header);
+                // Files written before the "not collected" change stored 0 for "no reading"; that 0 carries no information.
+                bool legacyGpu = map.ContainsKey("gpu_util_pct");
                 string line;
                 while ((line = sr.ReadLine()) != null)
                 {
@@ -996,9 +1126,8 @@ namespace VdeStress.Analyzer
                         CpuFreqMhz = ParseDouble(Col(f, map, "cpu_freq_mhz")),
                         AvailPhysMb = ParseDouble(Col(f, map, "avail_phys_mb")),
                         CommitAvailMb = ParseDouble(Col(f, map, "commit_avail_mb")),
-                        GpuDedicatedMb = ParseDouble(Col(f, map, "gpu_dedicated_mb")),
-                        GpuSharedMb = ParseDouble(Col(f, map, "gpu_shared_mb")),
-                        GpuUtilPct = ParseDouble(Col(f, map, "gpu_util_pct")),
+                        GpuDedicatedMb = ParseGpu(Col(f, map, "gpu_dedicated_mb"), legacyGpu),
+                        GpuSharedMb = ParseGpu(Col(f, map, "gpu_shared_mb"), legacyGpu),
                         State = Col(f, map, "state"),
                         Iteration = ParseInt(Col(f, map, "iteration")),
                         Alive = Col(f, map, "alive") == "1" || Col(f, map, "alive").Equals("true", StringComparison.OrdinalIgnoreCase)

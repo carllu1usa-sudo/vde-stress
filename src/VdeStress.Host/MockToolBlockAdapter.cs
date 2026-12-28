@@ -180,7 +180,7 @@ namespace VdeStress.Host
             var set = new HashSet<string>(disabledToolPaths ?? Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase);
             foreach (var t in _tools)
             {
-                t.Disabled = set.Contains(t.Path) || set.Contains(t.Name);
+                if (set.Contains(t.Path) || set.Contains(t.Name)) t.Disabled = true;
             }
         }
 

@@ -74,7 +74,9 @@ namespace VdeStress.Common
         public int TroughWindowSeconds { get; set; } = 300;
         public double MinTailWindowRatio { get; set; } = 0.80;
         public int PlateauSeconds { get; set; } = 1800;
-        public double SlopeYellowMiBPerHour { get; set; } = 1.0;
+        public double SlopeYellowMiBPerHour { get; set; } = 1.0; // allowed growth: the whole CI must be below it to pass
+        public int TrendMinWindows { get; set; } = 12;           // fewer valid trough windows -> trend is NOT evaluated
+        public int TrendMinSpanSeconds { get; set; } = 1200;     // shorter steady span -> trend is NOT evaluated
         public double PlateauYellowPct { get; set; } = 1.0;
         public double PlateauRedPct { get; set; } = 3.0;
         public double AttributionCoverageWarnPct { get; set; } = 60.0;
@@ -93,6 +95,9 @@ namespace VdeStress.Common
         public int MemoryHardLimitConsecutiveHits { get; set; } = 2;
         public int SingleRunTimeoutSeconds { get; set; } = 300;
         public int StallTimeoutSeconds { get; set; } = 300;
+        public int PreflightTimeoutSeconds { get; set; } = 600;  // read-only inspection of the project
+        public int LoadTimeoutSeconds { get; set; } = 900;       // host start -> first Run(); also catches modal dialogs
+        public int PostRunTimeoutSeconds { get; set; } = 900;    // sealed data -> host exit (GC, snapshots, Dispose)
         public int MaxTotalDurationBufferSeconds { get; set; } = 600;
         public double MinFreeDiskGiB { get; set; } = 2.0;
 
@@ -283,9 +288,8 @@ namespace VdeStress.Common
         public double CpuFreqMhz { get; set; }
         public double AvailPhysMb { get; set; }
         public double CommitAvailMb { get; set; }
-        public double GpuDedicatedMb { get; set; }
-        public double GpuSharedMb { get; set; }
-        public double GpuUtilPct { get; set; }
+        public double? GpuDedicatedMb { get; set; } // null = not collected (never reported as 0)
+        public double? GpuSharedMb { get; set; }
         public string State { get; set; } = "";
         public int Iteration { get; set; }
         public bool Alive { get; set; }
@@ -335,7 +339,7 @@ namespace VdeStress.Common
         public int GdiObjects { get; set; }
         public int UserObjects { get; set; }
         public int ThreadCount { get; set; }
-        public double GpuDedicatedMb { get; set; }
+        public double? GpuDedicatedMb { get; set; } // null = not collected
         public int Gen0Count { get; set; }
         public int Gen1Count { get; set; }
         public int Gen2Count { get; set; }
@@ -353,7 +357,7 @@ namespace VdeStress.Common
         public int Bucket6_HandleDelta { get; set; }
         public int Bucket6_GdiDelta { get; set; }
         public int Bucket6_UserDelta { get; set; }
-        public double Bucket6_GpuDedicatedDeltaMiB { get; set; }
+        public double? Bucket6_GpuDedicatedDeltaMiB { get; set; } // null = not collected
         public string PrimarySuspectCategory { get; set; } = "";
         public string SummaryChinese { get; set; } = "";
     }
@@ -431,7 +435,7 @@ namespace VdeStress.Common
         public string Status { get; set; } = "";
         public long ActualNetPrivateDeltaBytes { get; set; }
         public long AttributedNativeBytes { get; set; }
-        public double AttributionCoveragePct { get; set; }
+        public double? AttributionCoveragePct { get; set; } // null = nothing to attribute / not evaluated; may exceed 100
         public string UnexplainedNote { get; set; } = "";
         public List<NativeAllocSource> TopSources { get; set; } = new List<NativeAllocSource>();
     }
@@ -537,10 +541,39 @@ namespace VdeStress.Common
         public string LikelyCause { get; set; } = "";
     }
 
+    public static class VerdictStatus
+    {
+        public const string Green = "GREEN";
+        public const string Yellow = "YELLOW";
+        public const string Red = "RED";
+        public const string Inconclusive = "INCONCLUSIVE";  // measured, but the data cannot decide either way
+        public const string NotEvaluated = "NOT_EVALUATED"; // no usable measurement: neither good nor bad news
+        public const string Info = "INFO";
+    }
+
+    public static class AttributionEvidence
+    {
+        public const string Located = "LOCATED";            // traced to a type, a call stack or a tool
+        public const string CategoryOnly = "CATEGORY_ONLY"; // only the kind of memory is known
+        public const string Conflict = "CONFLICT";          // the measurements contradict each other
+        public const string NotEvaluated = "NOT_EVALUATED";
+    }
+
+    /// <summary>A concrete follow-up run. The report prints it, the workbench can start it with one click.</summary>
+    public class NextStep
+    {
+        public string Title { get; set; } = "";
+        public string Why { get; set; } = "";
+        public string Mode { get; set; } = ""; // run | diagnose | bisect
+        public int DurationSeconds { get; set; }
+        public int WarmupSeconds { get; set; }
+        public int WindowSeconds { get; set; }
+    }
+
     public class DimensionVerdict
     {
         public string Dimension { get; set; } = "";
-        public string Status { get; set; } = ""; // GREEN | YELLOW | RED | INFO
+        public string Status { get; set; } = ""; // one of VerdictStatus.*
         public string Reason { get; set; } = "";
         public string Evidence { get; set; } = "";
     }
@@ -608,6 +641,11 @@ namespace VdeStress.Common
         public double LatePlateauMedianMiB { get; set; }
         public double EarlyLateDeltaMiB { get; set; }
         public double EarlyLateDeltaPct { get; set; }
+        public double SteadySpanSeconds { get; set; }
+        public double AllowedGrowthMiBPerHour { get; set; }
+        public bool TrendEvaluated { get; set; }
+        public string TrendNotEvaluatedReason { get; set; } = "";
+        public double? SuggestedDurationHours { get; set; }
         public bool SawtoothAliasingWarning { get; set; }
         public double EstimatedSawtoothPeriodSeconds { get; set; }
 
@@ -647,11 +685,20 @@ namespace VdeStress.Common
         public NativeAllocTopReport NativeAllocTop { get; set; }
         public ToolTimelineAttributionReport ToolTimelineAttribution { get; set; }
         public ToolBisectReport ToolBisect { get; set; }
-        public double AttributionCoveragePct { get; set; }
+        /// <summary>Share of the net growth traced to a concrete type, call stack or tool. null = not evaluated.</summary>
+        public double? AttributionCoveragePct { get; set; }
+        /// <summary>Share of the net growth only sorted into a memory category (no code location). null = not evaluated.</summary>
+        public double? CategoryExplainedPct { get; set; }
+        /// <summary>One of AttributionEvidence.*</summary>
+        public string AttributionEvidenceLevel { get; set; } = AttributionEvidence.NotEvaluated;
+        public string AttributionConflictNote { get; set; } = "";
         public string AttributionSummaryChinese { get; set; } = "";
 
         // Multi-dimensional verdicts
         public List<DimensionVerdict> Verdicts { get; set; } = new List<DimensionVerdict>();
+        public string OverallStatus { get; set; } = "";      // one of VerdictStatus.*
+        public string OverallHeadline { get; set; } = "";
+        public List<NextStep> NextSteps { get; set; } = new List<NextStep>();
         public List<string> NotesAndLimitations { get; set; } = new List<string>();
     }
 }

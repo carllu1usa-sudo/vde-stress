@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Runs on Linux and Windows without VDE, admin rights or the .NET Framework: it compiles the platform-neutral
+    sources of the product directly instead of referencing the net48/x64 assemblies.
+    Run: dotnet test tests/VdeStress.Tests
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsPackable>false</IsPackable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <NoWarn>$(NoWarn);CA1416;SYSLIB0003;CS0618;CS0649</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\VdeStress.Common\*.cs" LinkBase="Common" />
+    <Compile Include="..\..\src\VdeStress.Analyzer\*.cs" LinkBase="Analyzer" />
+    <EmbeddedResource Include="..\..\src\VdeStress.Analyzer\ReportAssets\*" LogicalName="VdeStress.Report.%(Filename)%(Extension)" />
+    <Compile Include="..\..\src\VdeStress.Host\VdeToolBlockAdapter.cs" LinkBase="Host" />
+    <Compile Include="..\..\src\VdeStress.Host\IToolBlockAdapter.cs" LinkBase="Host" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="System.Management" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Win32.Registry" Version="5.0.0" />
+  </ItemGroup>
+</Project>
