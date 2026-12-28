@@ -24,7 +24,7 @@ namespace VdeStress.Analyzer
 
             // 2. window-troughs.csv
             var tCsv = new StringBuilder();
-            tCsv.AppendLine("window_index,start_s,end_s,center_hours,sample_count,dropped_tail,p05_mib,p01_mib,min_mib,p50_mib,shallow_outlier");
+            tCsv.AppendLine("window_index,start_s,end_s,center_hours,sample_count,dropped_tail,p05_mib,p01_mib,min_mib,p50_mib,shallow_outlier,gc_floor_mib");
             foreach (var t in troughs)
             {
                 tCsv.AppendLine(string.Join(",",
@@ -38,7 +38,8 @@ namespace VdeStress.Analyzer
                     t.PrivateP01MiB.ToString("F3", CultureInfo.InvariantCulture),
                     t.PrivateMinMiB.ToString("F3", CultureInfo.InvariantCulture),
                     t.PrivateP50MiB.ToString("F3", CultureInfo.InvariantCulture),
-                    t.IsShallowOutlier ? "1" : "0"));
+                    t.IsShallowOutlier ? "1" : "0",
+                    t.GcFloorMiB?.ToString("F3", CultureInfo.InvariantCulture) ?? ""));
             }
             Utilities.WriteTextAtomic(Path.Combine(analysisDir, "window-troughs.csv"), tCsv.ToString());
 
@@ -122,13 +123,13 @@ namespace VdeStress.Analyzer
             if (valid.Count < 2)
                 return $"<svg width='{W}' height='80' xmlns='http://www.w3.org/2000/svg'><text x='20' y='45' fill='#6b7280'>有效谷底窗口不足</text></svg>";
             double minX = valid.First().CenterHours, maxX = Math.Max(minX + 1e-6, valid.Last().CenterHours);
-            double minY = valid.Min(t => t.PrivateP05MiB), maxY = valid.Max(t => t.PrivateP05MiB);
+            double minY = valid.Min(t => t.FloorMiB), maxY = valid.Max(t => t.FloorMiB);
             double spanY = Math.Max(0.5, maxY - minY); minY = Math.Max(0, minY - spanY * 0.15); maxY += spanY * 0.15;
             double MapX(double x) => padL + (x - minX) / (maxX - minX) * (W - padL - padR);
             double MapY(double y) => Hh - padB - (y - minY) / (maxY - minY) * (Hh - padT - padB);
             var sb = new StringBuilder();
             sb.Append($"<svg width='{W}' height='{Hh}' viewBox='0 0 {W} {Hh}' xmlns='http://www.w3.org/2000/svg'><rect x='{padL}' y='{padT}' width='{W - padL - padR}' height='{Hh - padT - padB}' fill='#fafafa' stroke='#d1d5db'/>");
-            foreach (var t in valid) sb.Append($"<circle cx='{MapX(t.CenterHours):F1}' cy='{MapY(t.PrivateP05MiB):F1}' r='4' fill='#2f6fed'/>");
+            foreach (var t in valid) sb.Append($"<circle cx='{MapX(t.CenterHours):F1}' cy='{MapY(t.FloorMiB):F1}' r='4' fill='#2f6fed'/>");
             sb.Append("</svg>");
             return sb.ToString();
         }

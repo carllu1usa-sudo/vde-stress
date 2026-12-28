@@ -249,7 +249,7 @@ namespace VdeStress.Analyzer
             if (_s.TrendEvaluated)
             {
                 L("<details><summary>统计细节</summary><div class=scroll><table><thead><tr><th>方法<th class=n>MiB/时<th class=n>95% 区间<th>用途</thead><tbody>");
-                L($"<tr><td>HAC 稳健回归（主口径）<td class=n>{Signed(_s.HacSlopeMiBPerHour, 2)}<td class=n>{Signed(_s.HacCiLowMiBPerHour, 2)} 到 {Signed(_s.HacCiHighMiBPerHour, 2)}<td>已修正相邻窗口相关，用于判定。{_s.ValidTroughWindows} 个有效窗口，丢弃末尾残窗 {_s.DroppedTailWindows} 个");
+                L($"<tr><td>HAC 稳健回归（主口径）<td class=n>{Signed(_s.HacSlopeMiBPerHour, 2)}<td class=n>{Signed(_s.HacCiLowMiBPerHour, 2)} 到 {Signed(_s.HacCiHighMiBPerHour, 2)}<td>已修正相邻窗口相关，用于判定。{(_s.TroughsAlignedToGc ? "谷底取自每次完整回收之后；" : "")}{_s.ValidTroughWindows} 个有效窗口，丢弃末尾残窗 {_s.DroppedTailWindows} 个");
                 L($"<tr><td>Theil-Sen 中位斜率<td class=n>{Signed(_s.TheilSenSlopeMiBPerHour, 2)}<td class=n>{Signed(_s.TheilSenCiLowMiBPerHour, 2)} 到 {Signed(_s.TheilSenCiHighMiBPerHour, 2)}<td>不受个别异常窗口影响，用于复核");
                 if (_s.EarlyLatePlateauComparable)
                     L($"<tr><td>初段与末段对比<td class=n>{SignedMib(_s.EarlyLateDeltaMiB)}<td class=n>{Signed(_s.EarlyLateDeltaPct, 2)}%<td>{Mib(_s.EarlyPlateauMedianMiB)} → {Mib(_s.LatePlateauMedianMiB)}");
@@ -308,6 +308,8 @@ namespace VdeStress.Analyzer
                     ? "<tr><td>C++ 原生内存<td class=n>无法计算<td class=muted>上面两项与净增的测量起点不同，相减没有意义"
                     : $"<tr><td>C++ 原生内存<td class=n>{SignedMib(rest)}<td class=muted>净增减去以上两项。持续增长时需要追因到 DLL");
                 L($"<tr class=total><td>净增<td class=n>{SignedMib(net)}<td></tbody></table></div>");
+                if (b.BoundNativeGrowthHighMiB is double hi && b.BoundNativeGrowthLowMiB is double lo && rest >= 2.0)
+                    L($"<p class=muted>C++ 原生内存多出的部分里，关闭工程就会退回的有 {F(lo)} 到 {Mib(hi)}，其余关闭后仍留在进程里。只跑一次无法算得更准，反复加载测试（reload-cycle）可以直接测出每次加载残留多少。</p>");
                 string gpu = b.Bucket6_GpuDedicatedDeltaMiB.HasValue ? SignedMib(b.Bucket6_GpuDedicatedDeltaMiB.Value) : "未采集";
                 L("<div class=stats style='margin-top:20px'>");
                 Stat("系统句柄", Signed(b.Bucket6_HandleDelta, 0));
@@ -543,8 +545,8 @@ namespace VdeStress.Analyzer
             {
                 mem,
                 lat,
-                troughs = _troughs.Where(t => !t.DroppedAsShortTail).Select(t => new { t = Math.Round((t.StartElapsedS + t.EndElapsedS) / 2 - t0, 1), v = Math.Round(t.PrivateP05MiB, 2) }),
-                warm = Math.Round(_firstRunS + _raw.Config.WarmupSeconds - t0, 1),
+                troughs = _troughs.Where(t => !t.DroppedAsShortTail).Select(t => new { t = Math.Round((t.StartElapsedS + t.EndElapsedS) / 2 - t0, 1), v = Math.Round(t.FloorMiB, 2) }),
+                warm = Math.Round((_s.MeasurementStartElapsedS > 0 ? _s.MeasurementStartElapsedS : _firstRunS + _raw.Config.WarmupSeconds) - t0, 1),
                 slow = Math.Round(_s.SlowThresholdUsedMs, 1),
                 zones = _s.SlowIntervals.Select(z => new { a = z.StartSeq, b = z.EndSeq }),
                 trend = _s.TrendEvaluated

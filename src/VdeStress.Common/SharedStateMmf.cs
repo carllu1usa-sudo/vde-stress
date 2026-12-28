@@ -21,6 +21,7 @@ namespace VdeStress.Common
         public long LastRunEndQpc;
         public long LastHeartbeatQpc;
         public double LastElapsedMs;
+        public int Gen2Count; // full garbage collections in the Host; lets the Sampler mark the true memory floor
     }
 
     /// <summary>

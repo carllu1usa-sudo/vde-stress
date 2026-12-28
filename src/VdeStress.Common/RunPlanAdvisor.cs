@@ -13,11 +13,18 @@ namespace VdeStress.Common
 
     public static class RunPlanAdvisor
     {
+        /// <summary>
+        /// Formal runs: time between the aligning garbage collection at the end of warm-up and the start of the measurement,
+        /// so that caches emptied by the collection fill up again unmeasured.
+        /// </summary>
+        public static double SettleSeconds(int durationS, int warmupS) =>
+            durationS <= 0 ? 0 : Math.Min(60.0, Math.Max(0, durationS - warmupS) * 0.1);
+
         public static RunPlan Describe(string mode, int durationS, int warmupS, int windowS, int bisectMaxSteps = 24)
         {
             var defaults = new StressConfig();
             var plan = new RunPlan();
-            int steadyS = Math.Max(0, durationS - warmupS);
+            int steadyS = Math.Max(0, durationS - warmupS - (mode == "bisect" || mode == "diagnose" ? 0 : (int)Math.Ceiling(SettleSeconds(durationS, warmupS))));
             plan.TrendWillBeEvaluated = steadyS >= defaults.TrendMinSpanSeconds
                 && steadyS / Math.Max(1, windowS) >= defaults.TrendMinWindows;
 

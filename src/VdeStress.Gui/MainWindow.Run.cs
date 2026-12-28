@@ -261,7 +261,7 @@ namespace VdeStress.Gui
             string head;
             switch (state)
             {
-                case "Running": head = elapsed < _run.Length.WarmupSeconds ? "正在预热" : "正在运行"; break;
+                case "Running": head = t < Chart.WarmupEnd || double.IsNaN(Chart.WarmupEnd) ? "正在预热" : "正在运行"; break;
                 case "Initializing":
                 case "Loading": head = "正在加载工程"; break;
                 default: head = "正在整理数据"; break;
@@ -304,7 +304,7 @@ namespace VdeStress.Gui
                 if (double.IsNaN(_runStartT) && D("iteration") >= 1)
                 {
                     _runStartT = Chart.RunStart = t;
-                    Chart.WarmupEnd = t + _run.Length.WarmupSeconds;
+                    Chart.WarmupEnd = t + _run.Length.WarmupSeconds + (_run.Action == "run" ? RunPlanAdvisor.SettleSeconds(_run.Length.DurationSeconds, _run.Length.WarmupSeconds) : 0);
                 }
                 added |= _series.Add(t, D("private_bytes") / 1048576.0, D("working_set_bytes") / 1048576.0);
             }

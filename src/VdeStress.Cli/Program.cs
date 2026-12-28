@@ -144,6 +144,7 @@ namespace VdeStress.Cli
             if (opts.ContainsKey("allow-concurrent")) cfg.AllowConcurrent = true;
             if (opts.ContainsKey("strict-child-exception")) cfg.StrictChildExceptionWhenAccept = true;
             if (opts.ContainsKey("fail-on-warn")) cfg.FailOnWarn = true;
+            if (opts.ContainsKey("no-baseline-gc")) cfg.AlignBaseline = false;
 
             if (string.IsNullOrWhiteSpace(cfg.RunLabel) && !string.IsNullOrWhiteSpace(cfg.ProjectPath))
                 cfg.RunLabel = Path.GetFileNameWithoutExtension(cfg.ProjectPath);

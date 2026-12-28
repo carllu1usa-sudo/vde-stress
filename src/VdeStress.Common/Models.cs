@@ -68,6 +68,11 @@ namespace VdeStress.Common
         public int MaxIterations { get; set; } = 0; // 0 = unlimited (by duration)
         public int WarmupSeconds { get; set; } = 1200;
         public int WarmupIterations { get; set; } = 0; // optional iteration warmup override for fast tests
+        /// <summary>
+        /// Formal runs: collect garbage once when warm-up ends, let the project settle, then start the measurement. The start
+        /// is then measured the same way as the end, and the measured phase itself stays free of interference.
+        /// </summary>
+        public bool AlignBaseline { get; set; } = true;
         public int SampleIntervalMs { get; set; } = 1000;
 
         // Analysis parameters (v1.2 confirmed defaults)
@@ -290,9 +295,21 @@ namespace VdeStress.Common
         public double CommitAvailMb { get; set; }
         public double? GpuDedicatedMb { get; set; } // null = not collected (never reported as 0)
         public double? GpuSharedMb { get; set; }
+        public int? Gen2Count { get; set; } // full collections so far in the Host; null = not reported
         public string State { get; set; } = "";
         public int Iteration { get; set; }
         public bool Alive { get; set; }
+    }
+
+    /// <summary>Written by the Host when the measured phase begins, i.e. after warm-up, the aligning collection and the settling runs.</summary>
+    public class MeasurementStart
+    {
+        public const string FileName = "measurement-start.json";
+        public int BaselineIteration { get; set; } // the collection and the snapshots happened after this iteration
+        public int Iteration { get; set; }         // first iteration that counts
+        public string Utc { get; set; } = "";
+        public long QpcTicks { get; set; }
+        public double PauseSeconds { get; set; }   // time spent on the collection and the snapshots
     }
 
     public class SessionSummary
@@ -358,6 +375,11 @@ namespace VdeStress.Common
         public int Bucket6_GdiDelta { get; set; }
         public int Bucket6_UserDelta { get; set; }
         public double? Bucket6_GpuDedicatedDeltaMiB { get; set; } // null = not collected
+        /// <summary>Growth outside the .NET heap since the end of warm-up; null unless both ends were measured after a collection.</summary>
+        public double? NativeGrowthMiB { get; set; }
+        /// <summary>Limits for the part of it that is released when the project closes.</summary>
+        public double? BoundNativeGrowthLowMiB { get; set; }
+        public double? BoundNativeGrowthHighMiB { get; set; }
         public string PrimarySuspectCategory { get; set; } = "";
         public string SummaryChinese { get; set; } = "";
     }
@@ -540,6 +562,9 @@ namespace VdeStress.Common
         public double PrivateP01MiB { get; set; }
         public double PrivateMinMiB { get; set; }
         public double PrivateP50MiB { get; set; }
+        /// <summary>Average memory right after the full collections in this window; null when they were not reported.</summary>
+        public double? GcFloorMiB { get; set; }
+        [Newtonsoft.Json.JsonIgnore] public double FloorMiB => GcFloorMiB ?? PrivateP05MiB;
         public bool IsShallowOutlier { get; set; }
     }
 
@@ -669,6 +694,9 @@ namespace VdeStress.Common
         public string TrendNotEvaluatedReason { get; set; } = "";
         public double? SuggestedDurationHours { get; set; }
         public bool SawtoothAliasingWarning { get; set; }
+        public bool TroughsAlignedToGc { get; set; }
+        public double TroughWindowSecondsUsed { get; set; }
+        public double MeasurementStartElapsedS { get; set; }
         public double EstimatedSawtoothPeriodSeconds { get; set; }
 
         // Latency & throughput

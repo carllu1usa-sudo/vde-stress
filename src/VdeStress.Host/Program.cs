@@ -191,6 +191,10 @@ namespace VdeStress.Host
             long firstRunQpc = 0;
             long lastRunEndQpc = loopStartQpc;
             bool warmupCaptured = false;
+            // Set while the runs between the aligning collection and the start of the measurement are passing.
+            MeasurementStart settling = null;
+            long settleFromQpc = 0;
+            const int minSettleRuns = 3;
             bool abortedByUser = false;
             int seq = 0;
 
@@ -228,6 +232,7 @@ namespace VdeStress.Host
 
                     shared.Iteration = seq;
                     shared.RunInProgress = 1;
+                    shared.Gen2Count = GC.CollectionCount(2);
                     shared.LastRunStartQpc = qStart;
                     shared.LastHeartbeatQpc = qStart;
                     mmf?.Write(ref shared);
@@ -340,6 +345,7 @@ namespace VdeStress.Host
                     summary.LastRunEndUtc = endUtc;
 
                     shared.RunInProgress = 0;
+                    shared.Gen2Count = GC.CollectionCount(2);
                     shared.LastRunEndQpc = qRunEnd;
                     shared.LastElapsedMs = elapsedMs;
                     shared.LastHeartbeatQpc = qExtEnd;
@@ -360,6 +366,16 @@ namespace VdeStress.Host
                         (config.WarmupIterations > 0 && seq >= config.WarmupIterations) ||
                         (config.WarmupIterations <= 0 && ((qRunEnd - loopStartQpc) / (double)Math.Max(1, shared.QpcFreq)) >= effectiveWarmupS));
 
+                    if (settling != null && seq - settling.BaselineIteration >= minSettleRuns &&
+                        (qRunEnd - settleFromQpc) / (double)Math.Max(1, shared.QpcFreq) >= RunPlanAdvisor.SettleSeconds(config.DurationSeconds, effectiveWarmupS))
+                    {
+                        settling.Iteration = seq + 1;
+                        settling.Utc = DateTime.UtcNow.ToString("o");
+                        settling.QpcTicks = Win32Native.GetQpcTicks();
+                        Utilities.WriteJsonAtomic(Path.Combine(dataDir, MeasurementStart.FileName), settling);
+                        settling = null;
+                    }
+
                     if (warmupReached)
                     {
                         warmupCaptured = true;
@@ -376,10 +392,21 @@ namespace VdeStress.Host
                         }
                         else
                         {
-                            // Mode A Formal: ZERO GC perturbation! Only passive lightweight snapshot
-                            layers.Checkpoints.Add(CaptureCheckpoint("WarmupEnd", seq, forcedGc: false, note: "正式模式预热结束（无GC扰动基线）"));
+                            // The end of the run is measured after a forced collection. Measuring the start without one
+                            // compares two different things, so collect here, before the measured phase begins.
+                            if (config.AlignBaseline) ForceFullCompactGc();
+                            layers.Checkpoints.Add(CaptureCheckpoint("WarmupEnd", seq, forcedGc: config.AlignBaseline,
+                                note: config.AlignBaseline ? "预热结束，强制回收后（正式计时开始之前）" : "预热结束，未回收"));
                             vmWarmup = VmAndHandleInspector.CaptureVmSnapshot(shared.HostPid);
                             hndWarmup = VmAndHandleInspector.CaptureHandleSnapshot(shared.HostPid);
+                            if (config.AlignBaseline)
+                            {
+                                settleFromQpc = Win32Native.GetQpcTicks();
+                                settling = new MeasurementStart { BaselineIteration = seq, PauseSeconds = (settleFromQpc - qExtEnd) / (double)Math.Max(1, shared.QpcFreq) };
+                                shared.Gen2Count = GC.CollectionCount(2);
+                                shared.LastHeartbeatQpc = settleFromQpc;
+                                mmf?.Write(ref shared);
+                            }
                         }
                     }
                 }

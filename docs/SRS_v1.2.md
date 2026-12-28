@@ -111,7 +111,7 @@ flowchart TD
 | 编号 | 优先级 | 需求描述 |
 |---|---|---|
 | FR-MON-01 | P0 | **独立外部采样器：** 默认 `1 Hz`（可配置），独立进程运行。采用原生句柄查询目标进程及全部派生子进程（按 PID + 启动时间防 PID 复用），启动时带重试直至确认句柄有效且内存计数非零。采样缺口/抖动记录覆盖率，禁止插值伪造原始样本。 |
-| FR-MON-02 | P0 | **跨进程时钟与状态同步：** 宿主与采样器统一记录系统级 `QueryPerformanceCounter` tick（共享控制端下发的 `t0_qpc`），确保两份时序对齐不受 NTP 校时影响；宿主通过**共享内存（MMF）**向采样器暴露实时 `state / iteration / last_elapsed_ms`，避免高频读写磁盘产生锁竞争；状态摘要文件降频（如 1 Hz）原子落盘供 UI/外部查询。 |
+| FR-MON-02 | P0 | **跨进程时钟与状态同步：** 宿主与采样器统一记录系统级 `QueryPerformanceCounter` tick（共享控制端下发的 `t0_qpc`），确保两份时序对齐不受 NTP 校时影响；宿主通过**共享内存（MMF）**向采样器暴露实时 `state / iteration / last_elapsed_ms`，避免高频读写磁盘产生锁竞争；状态摘要文件降频（如 1 Hz）原子落盘供 UI/外部查询。<br>宿主同时发布完整回收（Gen2）的累计次数，采样器写入 `resources.csv` 的 `gen2_count` 列。 |
 | FR-MON-03 | P0 | **进程资源与系统归因指标（`resources.csv`）：** 除私有提交字节（Win32 `PrivateUsage`，主指标）、峰值私有提交（`PeakPagefileUsage`）、工作集、峰值工作集外，必须同时采集：句柄数、**GDI/USER 对象数**、线程数、**硬缺页增量（Hard Page Faults）**、目标进程 CPU（明确按整机逻辑核归一化 `0–100%`）及累计 CPU 时间、**整机总 CPU 与 Top 抢占进程（当整机 CPU 超阈值或出现慢态时记录）**、**CPU 实际频率/电源状态**、系统可用物理内存与提交余量、**GPU 专用/共享显存与占用（如检测到 GPU 设备）**。 |
 | FR-MON-04 | P0 | **独立看门狗与双模式停止：** 监测无进展停滞、单轮超时、总体超时、私有内存连续 N 次超硬上限、磁盘余量不足。明确区分：**优雅停止**（发停止事件，等当前轮正常结束并完成封存/拆账）与**强制终止**（触发看门狗超时/挂死/OOM 时，**先抓 MiniDump，再终止进程树**）。禁止静默重启，禁止把被强杀或中止的运行标为 `Completed`。 |
 | FR-MON-05 | P0 | **原生崩溃留证：** 支持对宿主进程自动配置本地崩溃转储（WER LocalDumps 或内置 MiniDump 捕获），记录原生异常退出码语义（如 `0xC0000005` AV、`0xC0000374` Heap Corruption、`0xC00000FD` Stack Overflow）、Windows 应用程序日志中的故障模块名与偏移，作为故障报告证据归档。 |
@@ -124,9 +124,9 @@ flowchart TD
 
 | 编号 | 优先级 | 需求描述 |
 |---|---|---|
-| FR-ATTR-01 | P0 | **冷启动与预热基线快照：** 在模式 A 进程内按固定检查点采集轻量级结构指标（不触发强 GC、不暂停算法）：① `ColdStart`（加载 `.tolb` 前）；② `PostLoad`（加载完 `.tolb` 后）；③ `WarmupEnd`（预热结束节点，仅采集外部进程/虚拟内存区域/句柄类型/CLR 只读性能计数器，不做强制 GC）。 |
+| FR-ATTR-01 | P0 | **冷启动与预热基线快照：** 在模式 A 进程内按固定检查点采集轻量级结构指标：① `ColdStart`（加载 `.tolb` 前）；② `PostLoad`（加载完 `.tolb` 后）；③ `WarmupEnd`（预热结束节点：强制完整回收后采集进程内存、虚拟内存区域、句柄类型和 CLR 计数器，再空跑一段才开始正式计时）。<br>**基线对齐：** 结束时的内存在强制回收之后测量，起点也必须如此，否则预热期填充的缓存会被算成泄漏。回收发生在正式计时开始之前，正式区间内仍不做任何强制回收。回收后空跑 60 秒（总时长较短时取预热后时长的 10%，至少 3 轮），起表时刻写入 `measurement-start.json`，此前的样本不参与趋势计算。`--no-baseline-gc` 可关闭。 |
 | FR-ATTR-02 | P0 | **正式封存后无缝六维拆账（`PostRunAttribution`）：** 正式阶段到点并落盘冻结 `runs.csv / resources.csv` 后，在同一进程内顺序执行并记录每一阶段的内存账本（`attribution-layers.json`）：<br>1. `Stage 0（正式结束瞬间）`：PrivateBytes、WorkingSet、CLR Committed、CLR Live、句柄/GDI/USER、GPU 显存；<br>2. `Stage 1（强制完整 GC + LOH 压缩，仍持有 ToolBlock）`：执行 `GC.Collect(2, Forced, Blocking, Compacting)` → `GC.WaitForPendingFinalizers()` → `GC.Collect(2, Forced, Blocking, Compacting)`；<br>3. `Stage 2（显式 Dispose ToolBlock + 清除全部引用 + 再次完整 GC 序列）`：分别记录 `Dispose()` 后与清引用二次 GC 后的落差，区分是否支持确定性释放；<br>4. `Stage 3（进程退出确认）`。 |
-| FR-ATTR-03 | P0 | **六维增量归属计算与结论输出：** 结合 `WarmupEnd` / `ColdStart` 基线与 `Stage 0～2` 差值，自动计算并可视化各部分占比：<br>① **托管未回收临时内存**（`Stage0.Private − Stage1.Private`）；<br>② **托管存活对象增量**（`Stage1.ManagedLive − WarmupEnd.ManagedLive`）；<br>③ **CLR 保留/碎片托管段**（`(Stage1.CLRCommitted − Stage1.ManagedLive)` 增量）；<br>④ **ToolBlock 生命周期绑定原生内存**（`Stage1.Private − Stage2.Private`）；<br>⑤ **进程级永久未释放原生内存**（`Stage2.Private − ColdStart.Private`）；<br>⑥ **非 PrivateBytes 维度增长**（句柄/GDI/USER/GPU 显存增量）。 |
+| FR-ATTR-03 | P0 | **六维增量归属计算与结论输出：** 结合 `WarmupEnd` / `ColdStart` 基线与 `Stage 0～2` 差值，自动计算并可视化各部分占比：<br>① **托管未回收临时内存**（`Stage0.Private − Stage1.Private`）；<br>② **托管存活对象增量**（`Stage1.ManagedLive − WarmupEnd.ManagedLive`）；<br>③ **CLR 保留/碎片托管段**（`(Stage1.CLRCommitted − Stage1.ManagedLive)` 增量）；<br>④ **ToolBlock 生命周期绑定原生内存**（`Stage1.Private − Stage2.Private`）；<br>⑤ **进程级永久未释放原生内存**（`Stage2.Private − ColdStart.Private`）；<br>⑥ **非 PrivateBytes 维度增长**（句柄/GDI/USER/GPU 显存增量）。<br>起止两端都在回收后测量时，另给出预热后新增的原生内存中“随工程关闭释放”部分的上下限。只跑一次无法得到唯一值。 |
 | FR-ATTR-04 | P0 | **虚拟内存区域与句柄类型快照对比（零管理员要求）：** 在 `WarmupEnd` 与 `Stage 1`（及 `Stage 2`）通过 `VirtualQueryEx` + 堆列表 + 句柄类型枚举对比增量，明确指出原生内存增长落在：**Windows Process/Private Heap**、**`VirtualAlloc` 私有大块内存（含块大小分布）**、**内存映射文件（Mapped File）**、**线程栈** 还是 **DLL Image**，并列出 Top 增长句柄类型（如 `File / Event / Section / GDI Bitmap`）。 |
 
 #### 3.4.2 第二层：模式 B 深度根因归因（P0，定位到“具体类 / DLL / 调用栈”）
@@ -155,7 +155,7 @@ flowchart TD
 | 编号 | 优先级 | 需求描述 |
 |---|---|---|
 | FR-ANA-01 | P0 | **内存总量统计：** 区分冷启动/加载/预热期与稳态期；输出稳态私有提交字节与工作集的 min/mean/std/CV/P50/P90/P95/P99/max。 |
-| FR-ANA-02 | P0 | **滚动谷底与自相关稳健趋势：** 预热后按不重叠时间窗（默认 5 分钟）计算每窗私有提交字节第 5 百分位（线性插值 R-7）；末尾不足窗口时长 80% 的残窗默认剔除并在报告注明。趋势计算必须提供：<br>1. **主口径：** 自相关稳健斜率与 95% CI（**Newey-West/HAC 稳健标准误**，或 **Theil-Sen 斜率 + 块自助法/Sen 置信区间**）；<br>2. **复核口径：** OLS、窗口 p01/最小值、剔除离群浅回收窗复核、按每万次运行折算增长（`MiB / 10k runs`）；<br>3. **短跑与周期护栏：** 若检测到自然回收锯齿周期 > 窗口时长，自动输出“窗口混叠提示”；若总时长不足以容纳默认 `预热 + 早末平台`，自动按配置退化或跳过平台对比并标注，禁止早末平台重叠。 |
+| FR-ANA-02 | P0 | **滚动谷底与自相关稳健趋势：** 预热后按不重叠时间窗（默认 5 分钟）计算每窗私有提交字节第 5 百分位（线性插值 R-7）；末尾不足窗口时长 80% 的残窗默认剔除并在报告注明。趋势计算必须提供：<br>1. **主口径：** 自相关稳健斜率与 95% CI（**Newey-West/HAC 稳健标准误**，或 **Theil-Sen 斜率 + 块自助法/Sen 置信区间**）；<br>2. **复核口径：** OLS、窗口 p01/最小值、剔除离群浅回收窗复核、按每万次运行折算增长（`MiB / 10k runs`）；<br>3. **短跑与周期护栏：** 若检测到自然回收锯齿周期 > 窗口时长，自动输出“窗口混叠提示”；若总时长不足以容纳默认 `预热 + 早末平台`，自动按配置退化或跳过平台对比并标注，禁止早末平台重叠。<br>**谷底取值：** 有 `gen2_count` 时，谷底取每次完整回收之后 10 秒内的最低值，窗口长度不短于回收间隔中位数的 1.2 倍；回收次数不足或 20% 以上的窗口没有回收时，退回第 5 百分位。 |
 | FR-ANA-03 | P0 | **耗时与相对分布慢态识别：** 输出全程/稳态耗时分位、纯算法吞吐与端到端吞吐、固定时间箱趋势图。**阶段慢态默认采用相对分布法**（如连续 ≥ K 轮或持续 ≥ T 秒的滑动中位数 > 稳态基线中位数 × 倍率或 `median + n×MAD`），而非硬编码毫秒数（毫秒阈值仅作手工覆盖）；自动关联慢态区间内的整机 CPU、抢占进程、CPU 频率、硬缺页与内存变化，区分“自身算力退化”与“外部环境抢占”。 |
 | FR-ANA-04 | P0 | **稳定性与一致性评估：** 统计完成率、异常/崩溃/看门狗事件、采样覆盖率、实际时长、退出状态；基于 `baseline-snapshot.json` 与 `output-diffs.csv` 离线支持按可配置浮点容差统计逐输出变化次数、不同取值数、最大绝对差与超限数。未覆盖的图像/几何非标量输出显式标为“未逐值校验”；无真值时准确度固定显示“未评价”。 |
 | FR-ANA-05 | P0 | **多维独立判定与“统计显著 + 实质效应”双门限：** 稳定性、内存安全水位、内存增长趋势、内存归因状态、速度慢态、结果一致性**分列绿/黄/红状态**，不用单一总分掩盖风险。内存趋势以允许增长值 A（默认 `1.0 MiB/h`）为界，看稳健斜率 95% CI 落在哪一侧：**整体低于 A 才是绿灯**；整体高于 A 为黄灯，若早末增幅 `> 3%` 或外推 24h 超安全线则为红灯；**跨过 A 为“证据不足”**；预热后不足 `20 min` 或 12 个有效窗口为“未评价”。没有发现显著增长不等于证明没有增长。没有采到内存数据时，内存各维度一律“未评价”。 |

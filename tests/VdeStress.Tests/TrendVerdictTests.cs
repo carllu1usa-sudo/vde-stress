@@ -1,4 +1,5 @@
 using System.Linq;
+using System;
 using VdeStress.Analyzer;
 using VdeStress.Common;
 using Xunit;
@@ -115,6 +116,63 @@ namespace VdeStress.Tests
                 bool promised = RunPlanAdvisor.Describe("run", dur, warm, win).TrendWillBeEvaluated;
                 Assert.Equal(promised, run.Analyze().S.TrendEvaluated);
             }
+        }
+
+        /// <summary>Time between collections longer than the window: some windows never see the floor.</summary>
+        private static SyntheticRun SlowCollector(int seed, double leak, bool reported) => new SyntheticRun
+        {
+            Seed = seed, LeakMiBPerHour = leak, SawtoothMiB = 230, SawtoothPeriodS = 420, SawtoothJitter = 0.5, ReportCollections = reported
+        };
+
+        [Fact]
+        public void Reading_the_floor_right_after_collections_makes_slow_leaks_visible()
+        {
+            int found = 0, foundBlind = 0, falseAlarms = 0;
+            double worst = 0;
+            for (int seed = 1; seed <= 6; seed++)
+            {
+                using (var run = SlowCollector(seed, 5, true))
+                {
+                    var s = run.Analyze().S;
+                    Assert.True(s.TroughsAlignedToGc);
+                    Assert.False(s.SawtoothAliasingWarning);
+                    worst = Math.Max(worst, Math.Abs(s.HacSlopeMiBPerHour - 5));
+                    if (s.Trend() == VerdictStatus.Yellow) found++;
+                }
+                using (var run = SlowCollector(seed, 5, false)) if (run.Analyze().S.Trend() == VerdictStatus.Yellow) foundBlind++;
+                using (var run = SlowCollector(seed, 0, true)) if (run.Analyze().S.Trend() == VerdictStatus.Yellow) falseAlarms++;
+            }
+            Assert.Equal(6, found);
+            Assert.True(foundBlind <= 2, $"without collection times {foundBlind} of 6 were found");
+            Assert.Equal(0, falseAlarms);
+            Assert.InRange(worst, 0, 1.0);
+        }
+
+        [Fact]
+        public void Too_few_reported_collections_fall_back_to_window_floors()
+        {
+            using var run = new SyntheticRun { SawtoothPeriodS = 3000, SawtoothMiB = 5, ReportCollections = true };
+            var s = run.Analyze().S;
+            Assert.False(s.TroughsAlignedToGc);
+            Assert.True(s.TrendEvaluated);
+        }
+
+        [Fact]
+        public void Everything_before_the_aligned_start_is_left_out_of_the_trend()
+        {
+            // 200 MiB disappear with the collection at the end of warm-up. Counted in, they would look like shrinking memory.
+            using var run = new SyntheticRun
+            {
+                WarmupExcessMiB = 200,
+                Start = new MeasurementStart { BaselineIteration = 1500, Iteration = 1561 }
+            };
+            run.Config.WarmupSeconds = 1200;
+            var (s, html) = run.Analyze();
+            Assert.Equal(60 + 1560, s.MeasurementStartElapsedS, 0);
+            Assert.InRange(s.HacSlopeMiBPerHour, -0.5, 0.5);
+            Assert.Equal(VerdictStatus.Green, s.Trend());
+            Assert.True(s.WarmupPeakPrivateMiB > s.SteadyMaxPrivateMiB + 150);
+            Assert.Contains("\"warm\":1560", html.Replace(" ", ""));
         }
     }
 }
