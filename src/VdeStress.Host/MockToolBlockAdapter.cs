@@ -265,6 +265,7 @@ namespace VdeStress.Host
                     continue;
                 }
 
+                long toolQStart = Win32Native.GetQpcTicks();
                 _ledger?.Begin(tool, tool.Path, tool.TypeName, (int)Win32Native.GetCurrentThreadId(), Probe());
 
                 // Clean scratch work (native malloc + free)
@@ -299,6 +300,15 @@ namespace VdeStress.Host
                 }
 
                 _ledger?.End(tool, Probe());
+                double toolMs = (Win32Native.GetQpcTicks() - toolQStart) * 1000.0 / Math.Max(1, Win32Native.GetQpcFrequency());
+                cap.NodeTimings.Add(new ToolNodeTiming
+                {
+                    ToolPath = tool.Path,
+                    ToolType = tool.TypeName,
+                    IsBlock = false,
+                    TotalMs = toolMs,
+                    ProcessingMs = toolMs
+                });
 
                 producedOutputs.Add(tool.Path);
                 tool.LastStatus = "Accept";

@@ -543,6 +543,21 @@ namespace VdeStress.Common
         public bool IsShallowOutlier { get; set; }
     }
 
+    public class ToolTimingStat
+    {
+        public string ToolPath { get; set; } = "";
+        public string ToolType { get; set; } = "";
+        public bool IsBlock { get; set; }
+        public int Invocations { get; set; }
+        public double MeanTotalMs { get; set; }
+        public double P50TotalMs { get; set; }
+        public double P95TotalMs { get; set; }
+        public double MinTotalMs { get; set; }
+        public double MaxTotalMs { get; set; }
+        public double MeanProcessingMs { get; set; }
+        public double ShareOfRunPct { get; set; }
+    }
+
     public class SlowStateInterval
     {
         public int Index { get; set; }
@@ -687,6 +702,7 @@ namespace VdeStress.Common
         public double EndToEndRunsPerSec { get; set; }
         public double SlowThresholdUsedMs { get; set; }
         public List<SlowStateInterval> SlowIntervals { get; set; } = new List<SlowStateInterval>();
+        public List<ToolTimingStat> ToolTimings { get; set; } = new List<ToolTimingStat>();
 
         // Consistency
         public int BaselineNodesCount { get; set; }

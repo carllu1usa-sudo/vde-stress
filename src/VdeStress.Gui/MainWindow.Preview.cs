@@ -49,6 +49,10 @@ namespace VdeStress.Gui
 
                     TabSettings.IsChecked = true;
                     await Shot(outDir, "06_settings" + suffix);
+
+                    SeedSampleSchedule();
+                    TabSchedule.IsChecked = true;
+                    await Shot(outDir, "07_schedule" + suffix);
                     _cfg.OutputRoot = @"D:\vde-stress\runs";
                 }
             }
@@ -63,6 +67,34 @@ namespace VdeStress.Gui
                 if (Directory.Exists(fixtures)) Directory.Delete(fixtures, true);
                 Application.Current.Shutdown(exit);
             }
+        }
+
+        private void SeedSampleSchedule()
+        {
+            _cfg.ScheduleName = "夜间多工程回归计划";
+            _cfg.ScheduleStartAt = "22:30";
+            _cfg.ScheduleTasks = new System.Collections.Generic.List<ScheduledTaskItem>
+            {
+                new ScheduledTaskItem { Id = "t1", Label = "3D_Blender_Demo", ProjectPath = @"D:\projects\3D_Blender_Demo.tolb", Mode = "run", DurationSeconds = 18000, WarmupSeconds = 1200, WindowSeconds = 300 },
+                new ScheduledTaskItem { Id = "t2", Label = "Ins2D_AllTools", ProjectPath = @"D:\projects\Ins2D_AllTools.tolb", Mode = "diagnose", DurationSeconds = 1800, WarmupSeconds = 300, WindowSeconds = 120 },
+                new ScheduledTaskItem { Id = "t3", Label = "2D_BlobInspection_Demo", ProjectPath = @"D:\projects\2D_BlobInspection_Demo.tolb", Mode = "bisect", DurationSeconds = 180, WarmupSeconds = 45, WindowSeconds = 30 }
+            };
+            _schedStatus = new ScheduleRunStatus
+            {
+                PlanName = "夜间多工程回归计划",
+                State = "Running",
+                TotalEnabled = 3,
+                CompletedCount = 1,
+                PassedCount = 1,
+                CurrentTaskIndex = 1,
+                Results = new System.Collections.Generic.List<ScheduleTaskOutcome>
+                {
+                    new ScheduleTaskOutcome { Index = 1, TaskId = "t1", Label = "3D_Blender_Demo", Mode = "run", Status = "Completed", OverallStatus = VerdictStatus.Green, OverallHeadline = "全部通过", ActualDurationSeconds = 18000, TotalRuns = 110200, LatencyP50Ms = 161.2, SteadyP50PrivateMiB = 512, TrendEvaluated = true, HacSlopeMiBPerHour = 0.04 },
+                    new ScheduleTaskOutcome { Index = 2, TaskId = "t2", Label = "Ins2D_AllTools", Mode = "diagnose", Status = "Running" },
+                    new ScheduleTaskOutcome { Index = 3, TaskId = "t3", Label = "2D_BlobInspection_Demo", Mode = "bisect", Status = "Pending" }
+                }
+            };
+            InitSchedulePage();
         }
 
         private void ShowSampleRunning()

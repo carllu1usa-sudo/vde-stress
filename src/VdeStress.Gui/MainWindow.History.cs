@@ -21,6 +21,7 @@ namespace VdeStress.Gui
             public string Dir;
             public DateTime When;
             public AnalysisSummary S;
+            public ScheduleRunStatus Sched;
         }
 
         private int _historyRequest;
@@ -35,26 +36,89 @@ namespace VdeStress.Gui
 
             PanelHistory.Children.Clear();
             TxtHistoryInfo.Text = items.Count == 0 ? $"{root} 里还没有结果。" : $"{root}，最近 {items.Count} 次";
-            foreach (var it in items) PanelHistory.Children.Add(HistoryRow(it));
+            foreach (var it in items) PanelHistory.Children.Add(it.Sched != null ? ScheduleHistoryRow(it) : HistoryRow(it));
         }
 
         private static List<HistoryItem> LoadHistory(string root)
         {
             var list = new List<HistoryItem>();
             if (!Directory.Exists(root)) return list;
-            var files = new DirectoryInfo(root).GetDirectories()
-                .Select(d => new FileInfo(Path.Combine(d.FullName, "analysis", "summary.json")))
-                .Where(f => f.Exists).OrderByDescending(f => StartedAt(f.Directory.Parent)).Take(100);
-            foreach (var f in files)
+            var dirs = new DirectoryInfo(root).GetDirectories()
+                .OrderByDescending(StartedAt)
+                .Take(120);
+            foreach (var d in dirs)
             {
+                string schedFile = Path.Combine(d.FullName, "schedule-status.json");
+                if (File.Exists(schedFile))
+                {
+                    try
+                    {
+                        var st = Utilities.FromJson<ScheduleRunStatus>(File.ReadAllText(schedFile, Encoding.UTF8));
+                        if (st != null) list.Add(new HistoryItem { Dir = d.FullName, When = StartedAt(d), Sched = st });
+                    }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is JsonException) { }
+                    continue;
+                }
+
+                string sumFile = Path.Combine(d.FullName, "analysis", "summary.json");
+                if (!File.Exists(sumFile)) continue;
                 try
                 {
-                    var s = Utilities.FromJson<AnalysisSummary>(File.ReadAllText(f.FullName, Encoding.UTF8));
-                    list.Add(new HistoryItem { Dir = f.Directory.Parent.FullName, When = StartedAt(f.Directory.Parent), S = s });
+                    var s = Utilities.FromJson<AnalysisSummary>(File.ReadAllText(sumFile, Encoding.UTF8));
+                    list.Add(new HistoryItem { Dir = d.FullName, When = StartedAt(d), S = s });
                 }
                 catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is JsonException) { } // unreadable result: leave it out of the list
             }
-            return list;
+            return list.Take(100).ToList();
+        }
+
+        private FrameworkElement ScheduleHistoryRow(HistoryItem it)
+        {
+            var st = it.Sched;
+            string report = !string.IsNullOrEmpty(st.SummaryReportPath) ? st.SummaryReportPath : ReportPath(it.Dir);
+            string overall = st.FailedCount > 0 ? VerdictStatus.Red
+                : st.WarnCount > 0 ? VerdictStatus.Yellow
+                : st.State == "Aborted" ? VerdictStatus.NotEvaluated
+                : st.CompletedCount > 0 ? VerdictStatus.Green : VerdictStatus.NotEvaluated;
+
+            var g = new Grid { Margin = new Thickness(0, 12, 0, 12) };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var icon = Theme.StatusIcon(overall, 19);
+            icon.VerticalAlignment = VerticalAlignment.Top;
+            icon.HorizontalAlignment = HorizontalAlignment.Left;
+            icon.Margin = new Thickness(0, 1, 0, 0);
+            g.Children.Add(icon);
+
+            double totalSec = st.Results.Sum(r => r.ActualDurationSeconds);
+            string head = $"计划：{st.PlanName}（完成 {st.CompletedCount}/{st.TotalEnabled} 项：通过 {st.PassedCount} · 关注 {st.WarnCount} · 异常 {st.FailedCount}）";
+            string facts = $"{it.When:yyyy-MM-dd HH:mm}　计划任务　总耗时 {RunPlanAdvisor.Format((long)totalSec)}";
+            var text = new StackPanel
+            {
+                Margin = new Thickness(0, 0, 16, 0),
+                Children =
+                {
+                    new TextBlock { Text = head, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap },
+                    new TextBlock { Text = Path.GetFileName(it.Dir), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 0), FontSize = 13, ToolTip = it.Dir },
+                    new TextBlock { Text = facts, Style = (Style)FindResource("Muted"), Margin = new Thickness(0, 2, 0, 0) }
+                }
+            };
+            Grid.SetColumn(text, 1);
+            g.Children.Add(text);
+
+            var open = new Wpf.Ui.Controls.Button { Content = "打开汇总报告", IsEnabled = File.Exists(report) };
+            open.Click += (o, e) => Open(report);
+            var folder = new Wpf.Ui.Controls.Button { Content = "文件夹", Margin = new Thickness(8, 0, 0, 0) };
+            folder.Click += (o, e) => Open(it.Dir);
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Children = { open, folder } };
+            Grid.SetColumn(buttons, 2);
+            g.Children.Add(buttons);
+
+            var row = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Child = g };
+            row.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
+            return row;
         }
 
         // Not the time of the report: re-analysing an old run must not move it to the top.

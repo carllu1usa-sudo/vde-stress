@@ -86,6 +86,28 @@ namespace VdeStress.Cli
             return env;
         }
 
+        private static void ApplyVdeEnvironment(ProcessStartInfo psi, string vdeRoot)
+        {
+            if (string.IsNullOrWhiteSpace(vdeRoot) || !Directory.Exists(vdeRoot)) return;
+            string fullRoot = Path.GetFullPath(vdeRoot).TrimEnd('\\', '/');
+            psi.WorkingDirectory = fullRoot;
+            psi.EnvironmentVariables["INSWORKS_VDEROOT"] = fullRoot;
+
+            var vdeDirs = new[]
+            {
+                fullRoot,
+                Path.Combine(fullRoot, "ReferencedAssemblies"),
+                Path.Combine(fullRoot, "x64"),
+                Path.Combine(fullRoot, "bin")
+            }.Where(Directory.Exists).ToList();
+
+            string currentPath = psi.EnvironmentVariables["PATH"] ?? Environment.GetEnvironmentVariable("PATH") ?? "";
+            var remaining = currentPath
+                .Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries)
+                .Where(e => !vdeDirs.Any(d => string.Equals(d, e.Trim().TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)));
+            psi.EnvironmentVariables["PATH"] = string.Join(";", vdeDirs.Concat(remaining));
+        }
+
         public static PreflightReport RunPreflight(StressConfig config, string tempDir, string stopDir = null)
         {
             Directory.CreateDirectory(tempDir);
@@ -138,7 +160,12 @@ namespace VdeStress.Cli
             try
             {
                 string hostExe = ResolveToolExe("VdeStress.Host.exe");
-                var psi = new ProcessStartInfo(hostExe, $"--action preflight --config \"{cfgPath}\" --working-project \"{targetProj}\" --out \"{outPath}\"");
+                var psi = new ProcessStartInfo(hostExe, $"--action preflight --config \"{cfgPath}\" --working-project \"{targetProj}\" --out \"{outPath}\"")
+                {
+                    UseShellExecute = false
+                };
+                if (config.TargetKind.Equals("vde", StringComparison.OrdinalIgnoreCase))
+                    ApplyVdeEnvironment(psi, env.VdeRoot);
                 var res = BoundedProcess.Run(psi, config.PreflightTimeoutSeconds, p => Win32Native.KillProcessTree(p.Id), () => IsStopRequested(stopDir));
                 if (res.Canceled)
                 {
@@ -317,6 +344,8 @@ namespace VdeStress.Cli
                         RedirectStandardError = true,
                         CreateNoWindow = true
                     };
+                    if (config.TargetKind.Equals("vde", StringComparison.OrdinalIgnoreCase))
+                        ApplyVdeEnvironment(hostPsi, env.VdeRoot);
 
                     // Enable IFEO TracingFlags=1 BEFORE starting Host in Admin Mode B/C so Windows Heap ETW emits HeapAlloc/Free stacks
                     HeapEtwIfeoGuard ifeoGuard = null;

@@ -83,6 +83,8 @@ namespace VdeStress.Cli
                         return CmdRun(opts, "diagnose");
                     case "bisect":
                         return CmdBisect(opts);
+                    case "schedule":
+                        return CmdSchedule(opts);
                     case "status":
                         return CmdStatus(opts);
                     case "stop":
@@ -205,6 +207,19 @@ namespace VdeStress.Cli
             return rc;
         }
 
+        private static int CmdSchedule(Dictionary<string, string> opts)
+        {
+            if (!opts.TryGetValue("plan", out string planPath) || !File.Exists(planPath))
+            {
+                Console.Error.WriteLine("缺少有效的 --plan <plan.json> 计划文件。");
+                return ExitCodes.PreflightError;
+            }
+            var plan = Utilities.FromJson<ScheduledTaskPlan>(File.ReadAllText(planPath, Encoding.UTF8));
+            opts.TryGetValue("out", out string outOverride);
+            var (rc, _, _) = ScheduleRunner.Execute(plan, outOverride, quiet: false);
+            return rc;
+        }
+
         private static int CmdStatus(Dictionary<string, string> opts)
         {
             if (!opts.TryGetValue("run-dir", out string runDir))
@@ -240,15 +255,26 @@ namespace VdeStress.Cli
                 return 0;
             }
 
-            // A bisect session runs a series of trials under \t; the newest one is the live one.
-            string liveDir = runDir;
-            string trials = Path.Combine(runDir, "t");
-            if (Directory.Exists(trials))
-                liveDir = new DirectoryInfo(trials).GetDirectories().OrderByDescending(d => d.CreationTimeUtc).FirstOrDefault()?.FullName ?? runDir;
-
-            // Flag files first: they cover the phases in which no shared memory exists yet (inspection, copying, between trials).
+            // Flag the top-level run/schedule directory first so no next step or task starts.
             File.WriteAllText(Path.Combine(runDir, "stop.flag"), DateTime.UtcNow.ToString("o"));
-            if (liveDir != runDir) File.WriteAllText(Path.Combine(liveDir, "stop.flag"), DateTime.UtcNow.ToString("o"));
+
+            // If this is a scheduled batch session, drill into its newest active task folder under \tasks.
+            string liveDir = runDir;
+            string tasksDir = Path.Combine(runDir, "tasks");
+            if (File.Exists(Path.Combine(runDir, "schedule-status.json")) && Directory.Exists(tasksDir))
+            {
+                liveDir = new DirectoryInfo(tasksDir).GetDirectories().OrderByDescending(d => d.CreationTimeUtc).FirstOrDefault()?.FullName ?? runDir;
+                if (liveDir != runDir) File.WriteAllText(Path.Combine(liveDir, "stop.flag"), DateTime.UtcNow.ToString("o"));
+            }
+
+            // A bisect session runs a series of trials under \t; the newest one is the live one.
+            string trials = Path.Combine(liveDir, "t");
+            if (Directory.Exists(trials))
+            {
+                string trialDir = new DirectoryInfo(trials).GetDirectories().OrderByDescending(d => d.CreationTimeUtc).FirstOrDefault()?.FullName ?? liveDir;
+                if (trialDir != liveDir) File.WriteAllText(Path.Combine(trialDir, "stop.flag"), DateTime.UtcNow.ToString("o"));
+                liveDir = trialDir;
+            }
 
             string mmfName = "";
             int hostPid = 0;
@@ -422,6 +448,7 @@ namespace VdeStress.Cli
                          [--allowed-growth <MiB/时，默认 1>] [--fail-on-warn] [--log-file <path>]
   vde-stress diagnose    --project <tolb> [--duration 2400] [--warmup 300] [--from-run <dir>] [--symbol-path <pdb>]
   vde-stress bisect      --project <tolb> [--strategy auto|timeline|bisect] [--step-seconds 300] [--from-run <dir>]
+  vde-stress schedule    --plan <plan.json> [--out <dir>] [--log-file <path>]
   vde-stress status      --run-dir <dir>
   vde-stress stop        --run-dir <dir> [--force]
   vde-stress analyze     --run-dir <dir> [--tolerance <float>] [--slow-ms <ms>] [--warmup-s <s>] [--window-s <s>]

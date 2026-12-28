@@ -25,6 +25,7 @@ namespace VdeStress.Analyzer
         public NativeAllocTopReport NativeAllocTop { get; set; }
         public ToolTimelineAttributionReport ToolTimeline { get; set; }
         public ToolBisectReport ToolBisect { get; set; }
+        public List<ToolTimingStat> ToolTimings { get; set; } = new List<ToolTimingStat>();
         public bool IsLegacyLayout { get; set; }
     }
 
@@ -341,6 +342,22 @@ namespace VdeStress.Analyzer
                 summary.SlowIntervals = DetectSlowStates(raw.Runs, raw.Resources, summary.SlowThresholdUsedMs, cfg);
             }
 
+            if (raw.ToolTimings != null && raw.ToolTimings.Count > 0)
+            {
+                double meanRootMs = summary.LatencyMeanMs > 1e-6
+                    ? summary.LatencyMeanMs
+                    : raw.ToolTimings.Where(t => !t.IsBlock).Sum(t => t.MeanTotalMs);
+                foreach (var t in raw.ToolTimings)
+                {
+                    if (meanRootMs > 1e-6)
+                        t.ShareOfRunPct = Math.Min(100.0, 100.0 * t.MeanTotalMs / meanRootMs);
+                }
+                summary.ToolTimings = raw.ToolTimings
+                    .OrderByDescending(t => t.MeanTotalMs)
+                    .ThenBy(t => t.ToolPath, StringComparer.Ordinal)
+                    .ToList();
+            }
+
             // ===== 4. Offline Consistency Re-evaluation (using baseline-snapshot + output-diffs) =====
             if (raw.Baseline != null)
             {
@@ -507,8 +524,11 @@ namespace VdeStress.Analyzer
                 {
                     var b = summary.AttributionLayers.Breakdown ?? new SixBucketBreakdown();
                     bool warmWasPreGc = !warm.ForcedGc;
+                    // EarlyPlateauMedianMiB comes from the external sampler's process-tree sum (which includes child
+                    // processes such as conhost.exe) and may also sit above WarmupEnd during fast leaks; use it only to
+                    // pull down a pre-GC sawtooth peak, never to raise the baseline above Host's own WarmupEnd.
                     double earlyFloorMiB = (warmWasPreGc && summary.EarlyPlateauMedianMiB > 10.0)
-                        ? summary.EarlyPlateauMedianMiB
+                        ? Math.Min(warm.PrivateBytes / MiB, summary.EarlyPlateauMedianMiB)
                         : warm.PrivateBytes / MiB;
 
                     double trueNetFloorGrowthMiB = (s1.PrivateBytes / MiB) - earlyFloorMiB;
@@ -1001,6 +1021,10 @@ namespace VdeStress.Analyzer
 
             string diffsPath = Path.Combine(dataDir, "output-diffs.csv");
             if (File.Exists(diffsPath)) data.Diffs = ReadDiffsCsv(diffsPath);
+
+            string timingsPath = Path.Combine(dataDir, "tool-timings.csv");
+            if (!File.Exists(timingsPath)) timingsPath = Path.Combine(attrDir, "tool-timings.csv");
+            if (File.Exists(timingsPath)) data.ToolTimings = ToolTimingAccumulator.ReadCsv(timingsPath);
 
             string layersPath = Path.Combine(attrDir, "attribution-layers.json");
             if (File.Exists(layersPath))

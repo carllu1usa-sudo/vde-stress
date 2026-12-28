@@ -86,6 +86,18 @@ namespace VdeStress.Analyzer
                 : $"- 内存增长速度：未评价。{s.TrendNotEvaluatedReason}");
             sb.AppendLine($"- 单轮耗时：中位 {s.LatencyP50Ms:F2} ms，P95 {s.LatencyP95Ms:F2} ms，最慢 {s.LatencyMaxMs:F2} ms；持续变慢 {s.SlowIntervals.Count} 次");
             sb.AppendLine($"- 结果一致性：节点状态变化 {s.TotalNodeStatusChanges} 次，数值超出允差 {s.TotalScalarToleranceViolations} 次（允差 {s.ScalarToleranceUsed}）");
+            if (s.ToolTimings != null && s.ToolTimings.Count > 0)
+            {
+                var topTools = s.ToolTimings.Where(t => !t.IsBlock).OrderByDescending(t => t.MeanTotalMs).Take(10).ToList();
+                if (topTools.Count == 0) topTools = s.ToolTimings.Take(10).ToList();
+                sb.AppendLine();
+                sb.AppendLine("## 各工具耗时排行（Top 10）");
+                sb.AppendLine();
+                sb.AppendLine("| 工具 | 类型 | 平均 (ms) | 中位 (ms) | P95 (ms) | 最慢 (ms) | 占整轮 |");
+                sb.AppendLine("|---|---|---:|---:|---:|---:|---:|");
+                foreach (var t in topTools)
+                    sb.AppendLine($"| `{t.ToolPath}` | {t.ToolType} | {t.MeanTotalMs:F2} | {t.P50TotalMs:F2} | {t.P95TotalMs:F2} | {t.MaxTotalMs:F2} | {t.ShareOfRunPct:F1}% |");
+            }
             return sb.ToString();
         }
 

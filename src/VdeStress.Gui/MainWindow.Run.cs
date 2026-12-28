@@ -105,6 +105,12 @@ namespace VdeStress.Gui
         {
             var run = ActiveRun.Load();
             if (run == null) return;
+            if (run.Action == "schedule")
+            {
+                AttachScheduleRun(run, "");
+                PollScheduleRun();
+                return;
+            }
             Attach(run, "");
             PollRun(); // also finishes at once when the run ended while no window was open
         }
@@ -174,6 +180,7 @@ namespace VdeStress.Gui
         private void PollRun()
         {
             if (_run == null) return;
+            if (_run.Action == "schedule") { PollScheduleRun(); return; }
             // Look at liveness first: everything written before the process ended is then read by this same pass.
             bool alive = _run.IsAlive();
             try

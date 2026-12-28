@@ -95,6 +95,26 @@ namespace VdeStress.Tests
         }
 
         [Fact]
+        public void Process_tree_child_overhead_does_not_erase_native_growth()
+        {
+            // Sampler's process-tree PrivateBytes (e.g. Host + conhost.exe) sits ~10 MiB above Host's own WarmupEnd.
+            // A 14.5 MiB native heap leak (with 2.4 MiB CLR retained) must still classify as native growth, not LOH only.
+            var layers = new AttributionLayersReport
+            {
+                Checkpoints = new List<LayerCheckpoint>
+                {
+                    Cp("ColdStart", 87, 6, 3), Cp("PostLoad", 151, 7, 3), Cp("WarmupEnd", 154.8, 8.6, 3.2, gc: false),
+                    Cp("Stage0_FormalEnd", 169.5, 5.7, 11.2), Cp("Stage1_PostGc", 169.4, 3.3, 11.0, gc: true),
+                    Cp("Stage2b_PostClearAndGc", 121.4, 3.5, 11.1, gc: true)
+                }
+            };
+            using var run = new SyntheticRun { Hours = 0.05, LeakMiBPerHour = 10000, SawtoothMiB = 0, NoiseMiB = 0.1, Layers = layers };
+            var s = run.Analyze().S;
+            Assert.True(s.AttributionLayers.Breakdown.NetPrivateGrowthSinceWarmupMiB >= 14.0);
+            Assert.Contains("原生", s.AttributionLayers.Breakdown.PrimarySuspectCategory);
+        }
+
+        [Fact]
         public void Verified_bisect_counts_as_located()
         {
             using var run = new SyntheticRun

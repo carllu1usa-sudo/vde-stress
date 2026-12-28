@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using VdeStress.Common;
@@ -39,6 +40,13 @@ namespace VdeStress.Gui
         public bool AllowConcurrent { get; set; }
         public bool StrictChildException { get; set; }
         public bool DarkTheme { get; set; }
+
+        // Persisted scheduled task queue
+        public string ScheduleName { get; set; } = "压测计划";
+        public string ScheduleStartAt { get; set; } = "";
+        public bool ScheduleStopOnFailure { get; set; }
+        public int ScheduleCooldownSeconds { get; set; } = 5;
+        public List<ScheduledTaskItem> ScheduleTasks { get; set; } = new List<ScheduledTaskItem>();
 
         public RunLength LengthFor(string mode) => mode == "diagnose" ? Diagnose : mode == "bisect" ? Bisect : Run;
 

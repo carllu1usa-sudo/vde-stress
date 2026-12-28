@@ -464,6 +464,32 @@ namespace VdeStress.Analyzer
                     L($"<tr><td>{z.StartSeq:N0} 到 {z.EndSeq:N0}<td class=n>{Duration(z.DurationSeconds)}<td class=n>{F(z.MedianMs)} ms<td class=n>{F(z.P95Ms)} ms<td class=n>{F(z.AvgSysCpuPct, 0)}%<td class=n>{F(z.AvgProcCpuPct, 0)}%<td class=brk>{H(z.TopCompetingProcess)}<td>{H(z.LikelyCause)}");
                 L("</tbody></table></div>");
             }
+
+            if (_s.ToolTimings != null && _s.ToolTimings.Count > 0)
+            {
+                var leaves = _s.ToolTimings.Where(t => !t.IsBlock).OrderByDescending(t => t.MeanTotalMs).ToList();
+                var blocks = _s.ToolTimings.Where(t => t.IsBlock).OrderByDescending(t => t.MeanTotalMs).ToList();
+                var primary = leaves.Count > 0 ? leaves : blocks;
+                double maxMean = Math.Max(0.001, primary.Max(t => t.MeanTotalMs));
+
+                L("<h3>各工具运行时间" + Tip("来自每个工具自身的 RunStatus.TotalTime（单位毫秒，不依赖回调事件，所有模式均可用）。按平均耗时从慢到快排序，方便一眼找到拖慢节拍的工具。") + "</h3>");
+                if (primary.Count > 8) L("<input type=search data-filter=tbl-tool-time placeholder='按工具名或类型筛选' aria-label='按工具名或类型筛选'>");
+                L("<div class=scroll><table id=tbl-tool-time><thead><tr><th>工具<th>类型<th class=n>平均<th class=n>中位<th class=n>P95<th class=n>最慢<th class=n>占整轮</thead><tbody>");
+                foreach (var t in primary)
+                {
+                    string bar = t.MeanTotalMs > 0 ? $"<div class=bar style='width:{Css(Math.Min(100.0, 100.0 * t.MeanTotalMs / maxMean))}%;margin-left:auto'></div>" : "";
+                    L($"<tr><td class='brk mono'>{H(t.ToolPath)}<td>{H(t.ToolType)}<td class=n>{F(t.MeanTotalMs, 2)} ms{bar}<td class=n>{F(t.P50TotalMs, 2)} ms<td class=n>{F(t.P95TotalMs, 2)} ms<td class=n>{F(t.MaxTotalMs, 2)} ms<td class=n>{F(t.ShareOfRunPct, 1)}%");
+                }
+                L("</tbody></table></div>");
+
+                if (leaves.Count > 0 && blocks.Count > 0)
+                {
+                    L($"<details><summary>ToolBlock 汇总耗时（{blocks.Count} 个容器块）</summary><div class=scroll><table><thead><tr><th>ToolBlock<th class=n>平均<th class=n>中位<th class=n>P95<th class=n>最慢</thead><tbody>");
+                    foreach (var b in blocks)
+                        L($"<tr><td class='brk mono'>{H(b.ToolPath)}<td class=n>{F(b.MeanTotalMs, 2)} ms<td class=n>{F(b.P50TotalMs, 2)} ms<td class=n>{F(b.P95TotalMs, 2)} ms<td class=n>{F(b.MaxTotalMs, 2)} ms");
+                    L("</tbody></table></div></details>");
+                }
+            }
             L("</section>");
         }
 

@@ -35,6 +35,10 @@ namespace VdeStress.Host
 
                 var config = Utilities.FromJson<StressConfig>(File.ReadAllText(configPath, Encoding.UTF8));
                 if (string.IsNullOrEmpty(workingProject)) workingProject = config.ProjectPath;
+                if (!string.IsNullOrEmpty(runDir)) runDir = Path.GetFullPath(runDir);
+                if (!string.IsNullOrEmpty(workingProject) && !workingProject.StartsWith("mock://", StringComparison.OrdinalIgnoreCase))
+                    workingProject = Path.GetFullPath(workingProject);
+                string outFilePath = opts.TryGetValue("out", out var outFile) && !string.IsNullOrEmpty(outFile) ? Path.GetFullPath(outFile) : "";
 
                 int stackBytes = Math.Max(4, config.WorkerStackSizeMB) * 1024 * 1024;
                 int exitCode = 0;
@@ -46,7 +50,7 @@ namespace VdeStress.Host
                     {
                         if (action.Equals("preflight", StringComparison.OrdinalIgnoreCase))
                         {
-                            exitCode = RunPreflight(config, workingProject, opts.TryGetValue("out", out var outFile) ? outFile : "");
+                            exitCode = RunPreflight(config, workingProject, outFilePath);
                         }
                         else
                         {
@@ -171,6 +175,8 @@ namespace VdeStress.Host
             string runsCsvPath = Path.Combine(dataDir, "runs.csv");
             string diffsCsvPath = Path.Combine(dataDir, "output-diffs.csv");
             string baselinePath = Path.Combine(dataDir, "baseline-snapshot.json");
+            string toolTimingsCsvPath = Path.Combine(dataDir, "tool-timings.csv");
+            var toolTimings = new ToolTimingAccumulator(reservoirSize: 1024);
 
             BaselineSnapshot baseline = null;
             Dictionary<string, double?> baselineNumerics = new Dictionary<string, double?>(StringComparer.Ordinal);
@@ -233,6 +239,12 @@ namespace VdeStress.Host
                     mmf?.Write(ref shared);
 
                     ToolRunCapture cap = adapter.ExecuteOnce(seq, extractScalars);
+
+                    for (int ti = 0; ti < cap.NodeTimings.Count; ti++)
+                    {
+                        var nt = cap.NodeTimings[ti];
+                        toolTimings.Record(nt.ToolPath, nt.ToolType, nt.IsBlock, nt.TotalMs, nt.ProcessingMs);
+                    }
 
                     // Time the project itself. Reading hundreds of results through reflection afterwards is this tool's cost.
                     long qExtStart = cap.QpcRunEnd;
@@ -327,6 +339,11 @@ namespace VdeStress.Host
                         runsWriter.Flush();
                         diffsWriter.Flush();
                     }
+                    if (seq == 1 || seq % 200 == 0)
+                    {
+                        if (toolTimings.HasAny)
+                            toolTimings.WriteCsv(toolTimingsCsvPath, seq > 0 ? (summary.PureAlgorithmSeconds * 1000.0 / seq) : 0.0);
+                    }
 
                     // Update summary counters
                     summary.TotalIterations = seq;
@@ -386,6 +403,12 @@ namespace VdeStress.Host
 
                 runsWriter.Flush();
                 diffsWriter.Flush();
+            }
+
+            if (toolTimings.HasAny)
+            {
+                double meanRunMs = summary.TotalIterations > 0 ? (summary.PureAlgorithmSeconds * 1000.0 / summary.TotalIterations) : 0.0;
+                toolTimings.WriteCsv(toolTimingsCsvPath, meanRunMs);
             }
 
             // Seal formal phase BEFORE any post-run attribution GC!

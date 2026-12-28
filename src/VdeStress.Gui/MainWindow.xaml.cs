@@ -47,6 +47,7 @@ namespace VdeStress.Gui
 
             TxtProject.Text = _cfg.ProjectPath;
             (_cfg.Mode == "diagnose" ? OptDiagnose : _cfg.Mode == "bisect" ? OptBisect : OptRun).IsChecked = true;
+            InitSchedulePage();
             _loading = false;
             RefreshChrome();
             RefreshSetup();
@@ -66,11 +67,14 @@ namespace VdeStress.Gui
         private void ShowPage()
         {
             bool run = TabRun.IsChecked == true;
+            bool sched = TabSchedule.IsChecked == true;
             PageSetup.Visibility = Show(run && !_showLive);
             PageLive.Visibility = Show(run && _showLive);
+            PageSchedule.Visibility = Show(sched);
             PageHistory.Visibility = Show(TabHistory.IsChecked == true);
             PageSettings.Visibility = Show(TabSettings.IsChecked == true);
             if (TabHistory.IsChecked == true) RefreshHistory();
+            if (sched) RefreshSchedulePage();
             if (run && !_showLive) RefreshSetup();
         }
 
@@ -169,6 +173,7 @@ namespace VdeStress.Gui
             BtnElevate.Visibility = Show(elevate);
 
             BtnStart.IsEnabled = ProjectReady && _run == null;
+            BtnAddToSchedule.IsEnabled = ProjectReady && !IsScheduleRunning;
             TxtStartHint.Text = _run != null ? "有测试正在运行。" : !ProjectReady ? "先选择工程。" : $"结果保存到 {_cfg.OutputRoot}";
         }
 
@@ -212,19 +217,30 @@ namespace VdeStress.Gui
             if (dlg.ShowDialog(this) == true) SetProject(dlg.FileName);
         }
 
-        private static string DroppedProject(DragEventArgs e) =>
-            (e.Data.GetData(DataFormats.FileDrop) as string[])?.FirstOrDefault(f => f.EndsWith(".tolb", StringComparison.OrdinalIgnoreCase));
+        private static string[] DroppedProjects(DragEventArgs e) =>
+            (e.Data.GetData(DataFormats.FileDrop) as string[])?.Where(f => f.EndsWith(".tolb", StringComparison.OrdinalIgnoreCase)).ToArray() ?? Array.Empty<string>();
 
         private void OnWindowDragOver(object sender, DragEventArgs e)
         {
-            e.Effects = DroppedProject(e) != null ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Effects = DroppedProjects(e).Length > 0 ? DragDropEffects.Copy : DragDropEffects.None;
             e.Handled = true;
         }
 
         private void OnWindowDrop(object sender, DragEventArgs e)
         {
-            string p = DroppedProject(e);
-            if (p != null) SetProject(p);
+            var files = DroppedProjects(e);
+            if (files.Length == 0) return;
+            if (TabSchedule.IsChecked == true || files.Length > 1)
+            {
+                if (!IsScheduleRunning)
+                {
+                    AddProjectsToSchedule(files);
+                    TabSchedule.IsChecked = true;
+                    ShowPage();
+                }
+                return;
+            }
+            SetProject(files[0]);
         }
 
         // ---------------------------------------------------------------- read-only inspection
