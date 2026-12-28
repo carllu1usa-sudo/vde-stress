@@ -18,6 +18,12 @@
     <EmbeddedResource Include="..\..\src\VdeStress.Analyzer\ReportAssets\*" LogicalName="VdeStress.Report.%(Filename)%(Extension)" />
     <Compile Include="..\..\src\VdeStress.Host\VdeToolBlockAdapter.cs" LinkBase="Host" />
     <Compile Include="..\..\src\VdeStress.Host\IToolBlockAdapter.cs" LinkBase="Host" />
+    <Compile Include="..\..\src\VdeStress.Host\ToolTimelineLedger.cs" LinkBase="Host" />
+    <Compile Include="..\..\src\VdeStress.Cli\BisectSearch.cs" LinkBase="Cli" />
+    <Compile Include="..\..\src\VdeStress.Attribution\XperfDumpParser.cs" LinkBase="Attribution" />
+    <Compile Include="..\..\src\VdeStress.Attribution\EtwTimeBase.cs" LinkBase="Attribution" />
+    <Compile Include="..\..\src\VdeStress.Attribution\NativeEtwAttributor.cs" LinkBase="Attribution" />
+    <Compile Include="..\..\src\VdeStress.Attribution\HeapRegions.cs" LinkBase="Attribution" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />

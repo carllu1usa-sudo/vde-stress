@@ -5,6 +5,8 @@ using System.IO;
 using System.Linq;
 using System.Runtime;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using VdeStress.Analyzer;
@@ -186,15 +188,15 @@ namespace VdeStress.Cli
             bool acquiredMutex = false;
             if (isFormal && !config.AllowConcurrent)
             {
-                machineMutex = new Mutex(false, "Local\\VdeStress_MachineWide_FormalLock");
+                machineMutex = OpenMachineLock();
                 try
                 {
-                    acquiredMutex = machineMutex.WaitOne(0);
+                    acquiredMutex = machineMutex != null && machineMutex.WaitOne(0);
                 }
                 catch (AbandonedMutexException) { acquiredMutex = true; }
                 if (!acquiredMutex)
                 {
-                    machineMutex.Dispose();
+                    machineMutex?.Dispose();
                     Console.Error.WriteLine("[PREFLIGHT_ERROR] 检测到本机已有其他正式压测任务在运行，为保证基准有效拒绝并发（如确需多实例请配置 AllowConcurrent=true）。");
                     return (ExitCodes.PreflightError, "", null);
                 }
@@ -384,7 +386,6 @@ namespace VdeStress.Cli
                     ManagedHeapSnapshot mgdWarmup = null;
                     VmSnapshot vmWarmup = null;
                     HandleSnapshot hndWarmup = null;
-                    long warmupQpc = qpcT0;
 
                     // The Sampler owns the watchdog. If it ever dies, this process takes over the same rules
                     // instead of waiting for a possibly hung Host forever.
@@ -415,9 +416,7 @@ namespace VdeStress.Cli
                                 int signaled = WaitHandle.WaitAny(waitHandles, 200);
                                 if (signaled == 0) // WarmupReady
                                 {
-                                    warmupQpc = Win32Native.GetQpcTicks();
-                                    if (etwSession != null)
-                                        etwSession.WarmupMarkRelativeSeconds = (warmupQpc - qpcT0) / (double)Math.Max(1, env.QpcFrequency);
+                                    if (etwSession != null) etwSession.Context.WarmupQpc = Win32Native.GetQpcTicks();
 
                                     vmWarmup = VmAndHandleInspector.CaptureVmSnapshot(hostProc.Id);
                                     hndWarmup = VmAndHandleInspector.CaptureHandleSnapshot(hostProc.Id);
@@ -442,6 +441,8 @@ namespace VdeStress.Cli
                                 EnforceDeadlines();
                                 if (sawEndAlready || evEndReady.WaitOne(200))
                                 {
+                                    // The Host waits here. Everything it frees from now on belongs to the tear-down.
+                                    if (etwSession != null) etwSession.Context.EndQpc = Win32Native.GetQpcTicks();
                                     var vmEnd = VmAndHandleInspector.CaptureVmSnapshot(hostProc.Id);
                                     var hndEnd = VmAndHandleInspector.CaptureHandleSnapshot(hostProc.Id);
                                     if (vmWarmup != null) vmDiffs = VmAndHandleInspector.DiffVmSnapshots(vmWarmup, vmEnd);
@@ -540,7 +541,11 @@ namespace VdeStress.Cli
                         NativeAllocTopReport natReport;
                         if (etwSession != null && etwStarted)
                         {
-                            natReport = etwSession.StopAndAnalyze(actualNetDelta, warmupQpc, qpcT0, env.QpcFrequency, toolIntervals, out var etwTimeline);
+                            string marksPath = Path.Combine(attrDir, EtwContext.MarkerFileName);
+                            if (File.Exists(marksPath))
+                                etwSession.Context.Markers = Utilities.FromJson<List<EtwMarker>>(File.ReadAllText(marksPath, Encoding.UTF8)) ?? new List<EtwMarker>();
+                            Utilities.WriteJsonAtomic(Path.Combine(attrDir, "etw", EtwContext.FileName), etwSession.Context);
+                            natReport = etwSession.StopAndAnalyze(actualNetDelta, toolIntervals, out var etwTimeline);
                             if (etwTimeline != null && etwTimeline.TotalAttributedBytes > 0)
                                 Utilities.WriteJsonAtomic(Path.Combine(attrDir, "tool-timeline-attrib.json"), etwTimeline);
                             if (natReport.TopSources.Count == 0 && vmDiffs != null && vmDiffs.Count > 0)
@@ -619,6 +624,24 @@ namespace VdeStress.Cli
                     machineMutex.Dispose();
                 }
             }
+        }
+
+        /// <summary>
+        /// "Global\" covers every login session (remote desktop, services); "Local\" only the current one.
+        /// Any user may open the lock, otherwise a second user would get "access denied" instead of "already running".
+        /// </summary>
+        /// <returns>null when the lock exists but belongs to someone who does not share it: another run is active</returns>
+        private static Mutex OpenMachineLock()
+        {
+            const string name = "Global\\VdeStress_MachineWide_FormalLock";
+            try
+            {
+                var everyone = new MutexSecurity();
+                everyone.AddAccessRule(new MutexAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null), MutexRights.Synchronize | MutexRights.Modify, AccessControlType.Allow));
+                everyone.AddAccessRule(new MutexAccessRule(WindowsIdentity.GetCurrent().User, MutexRights.FullControl, AccessControlType.Allow));
+                return new Mutex(false, name, out _, everyone);
+            }
+            catch (UnauthorizedAccessException) { return null; }
         }
 
         internal static bool IsStopRequested(string dir) =>

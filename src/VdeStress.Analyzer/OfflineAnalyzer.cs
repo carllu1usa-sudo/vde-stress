@@ -639,7 +639,9 @@ namespace VdeStress.Analyzer
             if (bisect != null && bisect.CounterProofVerified && bisect.SuspectedTools.Count > 0 && bisect.BaselineRateBytesPerRun > 0)
             {
                 // Tool-level localisation has its own direct measurement: how much growth vanished once the suspects were off.
-                double removed = bisect.BaselineRateBytesPerRun - Math.Max(0.0, bisect.CounterProofRateBytesPerRun);
+                // Tools that depend on a suspect have to be disabled with it, so count only what came back with the suspects.
+                double with = bisect.RestoredRateBytesPerRun ?? bisect.BaselineRateBytesPerRun;
+                double removed = Math.Min(with, bisect.BaselineRateBytesPerRun) - Math.Max(0.0, bisect.CounterProofRateBytesPerRun);
                 summary.AttributionCoveragePct = Math.Max(0.0, 100.0 * removed / bisect.BaselineRateBytesPerRun);
                 summary.AttributionEvidenceLevel = AttributionEvidence.Located;
                 return;

@@ -364,12 +364,21 @@ namespace VdeStress.Cli
                     if (wCp != null && s1Cp != null) actualNetDelta = s1Cp.PrivateBytes - wCp.PrivateBytes;
                 }
 
+                var context = new VdeStress.Attribution.EtwContext { WarmupSecondsFallback = warmupSec };
+                string ctxPath = Path.Combine(etwDir, VdeStress.Attribution.EtwContext.FileName);
+                if (File.Exists(ctxPath))
+                    context = Utilities.FromJson<VdeStress.Attribution.EtwContext>(File.ReadAllText(ctxPath, Encoding.UTF8)) ?? context;
+                string ivPath = Path.Combine(attrDir, "tool-intervals.json");
+                var intervals = File.Exists(ivPath) ? Utilities.FromJson<List<ToolExecutionInterval>>(File.ReadAllText(ivPath, Encoding.UTF8)) : null;
+
                 Console.WriteLine($"[ETW 离线修复] 检测到残留 ETL 文件（PID={pid}），正在使用 0x1069 兼容模式重新解析 C++ 调用栈...");
                 var rescued = VdeStress.Attribution.NativeEtwSession.AnalyzeEtlFilesInDirectory(
-                    env.XperfPath, etwDir, pid, warmupSec, actualNetDelta, symbolPath, null, 0, 1, out _);
+                    env.XperfPath, etwDir, pid, context, actualNetDelta, symbolPath, intervals, out var timeline);
                 if (rescued != null)
                 {
                     Utilities.WriteJsonAtomic(natPath, rescued);
+                    if (timeline != null && timeline.TotalAttributedBytes > 0)
+                        Utilities.WriteJsonAtomic(Path.Combine(attrDir, "tool-timeline-attrib.json"), timeline);
                     Console.WriteLine($"[ETW 离线修复完成] 状态={rescued.Status}, 命中来源={rescued.TopSources.Count}");
                 }
             }

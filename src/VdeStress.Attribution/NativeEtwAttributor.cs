@@ -78,7 +78,8 @@ namespace VdeStress.Attribution
 
         public bool IsRunning => _started && !_stopped;
         public string LastError { get; private set; } = "";
-        public double WarmupMarkRelativeSeconds { get; set; }
+        /// <summary>The controller fills in the moments it observes; they are only used where the Host's marks are missing.</summary>
+        public EtwContext Context { get; } = new EtwContext { QpcFrequency = Win32Native.GetQpcFrequency() };
 
         public NativeEtwSession(string xperfPath, string workDir, int targetPid, string symbolPath = "")
         {
@@ -129,15 +130,19 @@ namespace VdeStress.Attribution
                 try { if (File.Exists(_heapEtl)) File.Delete(_heapEtl); } catch { }
                 try { if (File.Exists(_mergedEtl)) File.Delete(_mergedEtl); } catch { }
 
+                Context.SessionStartQpcBefore = Win32Native.GetQpcTicks();
                 // Start Kernel session capturing PROC_THREAD + LOADER + VIRT_ALLOC with VirtualAlloc stackwalk
                 int rc1 = RunXperfStatic(_xperfPath, $"-on PROC_THREAD+LOADER+VIRT_ALLOC -stackwalk VirtualAlloc -BufferSize 1024 -MinBuffers 128 -MaxBuffers 512 -f \"{_kernelEtl}\"", 15000, out string out1);
                 AppendDiag(_diagLogPath, $"KernelStart rc={rc1} out={out1}");
                 _kernelStarted = (rc1 == 0);
+                if (_kernelStarted) Context.SessionStartQpcAfter = Win32Native.GetQpcTicks();
+                else Context.SessionStartQpcBefore = Win32Native.GetQpcTicks(); // the trace then begins with the heap session
 
                 // Start Heap session attached to target PID with HeapAlloc/HeapRealloc stackwalk
                 int rc2 = RunXperfStatic(_xperfPath, $"-start \"{_heapSessionName}\" -Heap -Pids {_targetPid} -stackwalk HeapAlloc+HeapRealloc -BufferSize 1024 -MinBuffers 128 -MaxBuffers 512 -f \"{_heapEtl}\"", 15000, out string out2);
                 AppendDiag(_diagLogPath, $"HeapStart rc={rc2} out={out2}");
                 _heapStarted = (rc2 == 0);
+                if (!_kernelStarted) Context.SessionStartQpcAfter = Win32Native.GetQpcTicks();
 
                 if (!_kernelStarted && !_heapStarted)
                 {
@@ -162,9 +167,6 @@ namespace VdeStress.Attribution
 
         public NativeAllocTopReport StopAndAnalyze(
             long actualNetPrivateDeltaBytes,
-            long warmupStartQpc,
-            long runT0Qpc,
-            long qpcFreq,
             List<ToolExecutionInterval> toolIntervals,
             out ToolTimelineAttributionReport timelineReport)
         {
@@ -215,12 +217,10 @@ namespace VdeStress.Attribution
                 _xperfPath,
                 _workDir,
                 _targetPid,
-                WarmupMarkRelativeSeconds,
+                Context,
                 actualNetPrivateDeltaBytes,
                 _symbolPath,
                 toolIntervals,
-                runT0Qpc,
-                qpcFreq,
                 out timelineReport);
         }
 
@@ -232,12 +232,10 @@ namespace VdeStress.Attribution
             string xperfPath,
             string etwDir,
             int targetPid,
-            double warmupMarkSec,
+            EtwContext context,
             long actualNetPrivateDeltaBytes,
             string symbolPath,
             List<ToolExecutionInterval> toolIntervals,
-            long runT0Qpc,
-            long qpcFreq,
             out ToolTimelineAttributionReport timelineReport)
         {
             timelineReport = null;
@@ -269,7 +267,7 @@ namespace VdeStress.Attribution
                 long kernelSize = File.Exists(kernelEtl) ? new FileInfo(kernelEtl).Length : 0;
                 long heapSize = File.Exists(heapEtl) ? new FileInfo(heapEtl).Length : 0;
                 long existingMergedSize = File.Exists(mergedEtl) ? new FileInfo(mergedEtl).Length : 0;
-                AppendDiag(diagLog, $"AnalyzeEtlFiles PID={targetPid} warmup={warmupMarkSec:F1}s kernel={kernelSize}B heap={heapSize}B merged={existingMergedSize}B");
+                AppendDiag(diagLog, $"AnalyzeEtlFiles PID={targetPid} marks={context.Markers.Count} kernel={kernelSize}B heap={heapSize}B merged={existingMergedSize}B");
 
                 var validInputs = new List<string>();
                 if (kernelSize >= 4096) validInputs.Add(kernelEtl);
@@ -363,19 +361,12 @@ namespace VdeStress.Attribution
                 var env = new Dictionary<string, string>();
                 env["_NT_SYMBOL_PATH"] = !string.IsNullOrWhiteSpace(symbolPath) ? symbolPath : "";
 
-                // Stage 1 (Fast native C++ xperf actions): Export official heap & virtualalloc call-stack summaries
-                // using -tle -tti (tolerate lost events / time inversions). Retry without -symbols if unmerged trace rejects -symbols.
-                string heapTxt = Path.Combine(etwDir, "xperf_heap_stacks.txt");
-                string vaTxt = Path.Combine(etwDir, "xperf_virtualalloc_stacks.txt");
-                ExportXperfSummaryAction(xperfPath, inputArgs, targetPid, warmupMarkSec, "heap", "-stacks so -top 30", heapTxt, env, fullMergeWithImageId, diagLog);
-                ExportXperfSummaryAction(xperfPath, inputArgs, targetPid, warmupMarkSec, "virtualalloc", "-stacks soc -top 30", vaTxt, env, fullMergeWithImageId, diagLog);
-
                 // Stage 2 (Streaming dumper with -tle -tti -stacktimeshifting + C# ImageLoad RVA resolver)
                 bool okStream = StreamParseXperfDump(
-                    xperfPath, inputArgs, targetPid, warmupMarkSec, env,
+                    xperfPath, inputArgs, targetPid, context, env,
                     useSymbols: fullMergeWithImageId,
-                    report, toolIntervals, runT0Qpc, qpcFreq, diagLog,
-                    out timelineReport, out string streamErr);
+                    report, toolIntervals, diagLog,
+                    out timelineReport, out string streamErr, out double fromSec, out double toSec);
 
                 if ((!okStream || report.TopSources.Count == 0) && fullMergeWithImageId)
                 {
@@ -384,20 +375,30 @@ namespace VdeStress.Attribution
                     report.TopSources.Clear();
                     report.AttributedNativeBytes = 0;
                     okStream = StreamParseXperfDump(
-                        xperfPath, inputArgs, targetPid, warmupMarkSec, env,
+                        xperfPath, inputArgs, targetPid, context, env,
                         useSymbols: false,
-                        report, toolIntervals, runT0Qpc, qpcFreq, diagLog,
-                        out timelineReport, out streamErr);
+                        report, toolIntervals, diagLog,
+                        out timelineReport, out streamErr, out fromSec, out toSec);
                 }
 
+                // Official xperf heap & virtualalloc summaries of the same time range (-tle -tti: tolerate lost events / time
+                // inversions). They need the exact range, so they run after the event stream has been read.
+                string heapTxt = Path.Combine(etwDir, "xperf_heap_stacks.txt");
+                string vaTxt = Path.Combine(etwDir, "xperf_virtualalloc_stacks.txt");
+                bool heapRanged = ExportXperfSummaryAction(xperfPath, inputArgs, targetPid, fromSec, toSec, "heap", "-stacks so -top 30", heapTxt, env, fullMergeWithImageId, diagLog);
+                bool vaRanged = ExportXperfSummaryAction(xperfPath, inputArgs, targetPid, fromSec, toSec, "virtualalloc", "-stacks soc -top 30", vaTxt, env, fullMergeWithImageId, diagLog);
+
                 // Stage 3 (Fallback parser on official xperf_heap_stacks.txt / xperf_virtualalloc_stacks.txt)
-                if (!okStream || report.TopSources.Count == 0)
+                // A summary of the whole trace must not overrule "nothing was left over" from the exact event stream.
+                if (!okStream || (report.TopSources.Count == 0 && heapRanged && vaRanged))
                 {
                     int parsedFromActions = ParseXperfActionSummaryFiles(heapTxt, vaTxt, report);
                     AppendDiag(diagLog, $"Stage3 ParseXperfActionSummaryFiles added={parsedFromActions}");
                     if (parsedFromActions > 0)
                     {
-                        report.Status = $"OK ({mergeMode} + xperf -a heap/virtualalloc 聚合)";
+                        report.Status = heapRanged && vaRanged
+                            ? $"OK ({mergeMode} + xperf -a heap/virtualalloc 聚合)"
+                            : $"部分可信 ({mergeMode} + xperf 汇总)：这个版本的 xperf 不能限定时间范围，数字包含预热和释放阶段";
                     }
                     else if (!okStream)
                     {
@@ -409,12 +410,21 @@ namespace VdeStress.Attribution
                         report.Status = $"OK ({mergeMode}, ETL 中目标进程预热后无未释放原生块)";
                     }
                 }
+                else if (report.TopSources.Count == 0)
+                {
+                    report.Status = $"OK ({mergeMode}, ETL 中目标进程预热后无未释放原生块)";
+                }
                 else
                 {
                     report.Status = mergeMode == "Tier1_FullMerge" || mergeMode == "ExistingMerged"
                         ? "OK"
                         : $"OK ({mergeMode} 兼容模式，已通过模块基址映射解析 DLL)";
                 }
+
+                if (report.TimeBase == "SessionStart")
+                    report.Status += "；跟踪里没有对时标记，时间按会话启动时刻估算";
+                else if (report.TimeBase == "Unknown")
+                    report.Status += "；这份跟踪没有保存时间基准，预热阶段的分配可能被算进来";
 
                 report.SymbolsResolved = fullMergeWithImageId && !string.IsNullOrWhiteSpace(symbolPath);
                 FinalizeCoverage(report);
@@ -429,61 +439,25 @@ namespace VdeStress.Attribution
             }
         }
 
-        private sealed class LoadedModuleRange
-        {
-            public ulong BaseAddr;
-            public ulong Size;
-            public string FileName;
-            public string FullPath;
-        }
-
-        private static string ResolveAddressToModule(ulong addr, List<LoadedModuleRange> modules)
-        {
-            for (int i = modules.Count - 1; i >= 0; i--)
-            {
-                var m = modules[i];
-                if (addr >= m.BaseAddr && addr < m.BaseAddr + m.Size)
-                {
-                    return $"{m.FileName}+0x{(addr - m.BaseAddr):X}";
-                }
-            }
-            return $"0x{addr:X}";
-        }
-
         private static bool StreamParseXperfDump(
             string xperfPath,
             string inputArgs,
             int targetPid,
-            double warmupMarkSec,
+            EtwContext context,
             Dictionary<string, string> extraEnv,
             bool useSymbols,
             NativeAllocTopReport report,
             List<ToolExecutionInterval> toolIntervals,
-            long runT0Qpc,
-            long qpcFreq,
             string diagLog,
             out ToolTimelineAttributionReport timelineReport,
-            out string errorMsg)
+            out string errorMsg,
+            out double fromSec,
+            out double toSec)
         {
             errorMsg = "";
-            timelineReport = new ToolTimelineAttributionReport
-            {
-                Method = "ETW_QPC_Timeline_Correlation",
-                ToolCallbacksObserved = toolIntervals != null && toolIntervals.Count > 0
-            };
-
-            var active = new Dictionary<string, (string Kind, long Size, long TsUs, int Tid, List<string> Stack)>(StringComparer.Ordinal);
-            var modulePaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var loadedModules = new List<LoadedModuleRange>();
-
-            // Match both "(1234)" and space-padded "( 1234)" produced by xperf -a dumper
-            var pidRx = new Regex($@"\(\s*{targetPid}\)", RegexOptions.Compiled);
-            var hexAddrRx = new Regex(@"0x[0-9a-fA-F]+", RegexOptions.Compiled);
-
-            string lastAllocKey = null;
-            long firstTsUs = -1;
-            long warmupUs = (long)(warmupMarkSec * 1_000_000.0);
-            long totalLines = 0, virtAllocEvents = 0, heapAllocEvents = 0, stackLines = 0;
+            timelineReport = null;
+            fromSec = toSec = 0;
+            var parser = new XperfDumpParser(targetPid, context);
 
             string symFlag = useSymbols ? "-symbols " : "";
             var psi = new ProcessStartInfo(xperfPath, $"-i {inputArgs} -tle -tti {symFlag}-a dumper -stacktimeshifting")
@@ -505,148 +479,7 @@ namespace VdeStress.Attribution
                 errThread.Start();
 
                 string line;
-                while ((line = proc.StandardOutput.ReadLine()) != null)
-                {
-                    totalLines++;
-                    if (line.Length < 10) continue;
-
-                    // Track loaded module base+size+paths for BOTH PE version enrichment AND raw hex PC -> DLL+RVA fallback
-                    if (line.StartsWith("ImageLoad,", StringComparison.Ordinal) || line.StartsWith("ImageDCStart,", StringComparison.Ordinal))
-                    {
-                        if (pidRx.IsMatch(line))
-                        {
-                            var parts = line.Split(',');
-                            if (parts.Length >= 8)
-                            {
-                                string path = parts[parts.Length - 1].Trim().Trim('"');
-                                if (!string.IsNullOrEmpty(path))
-                                {
-                                    string fname = Path.GetFileName(path);
-                                    modulePaths[fname] = path;
-                                    var hexes = hexAddrRx.Matches(line);
-                                    if (hexes.Count >= 2 &&
-                                        ulong.TryParse(hexes[0].Value.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong baseAddr) &&
-                                        ulong.TryParse(hexes[1].Value.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong imgSize) &&
-                                        baseAddr > 0x10000 && imgSize > 0 && imgSize < 0x80000000UL)
-                                    {
-                                        loadedModules.Add(new LoadedModuleRange
-                                        {
-                                            BaseAddr = baseAddr,
-                                            Size = imgSize,
-                                            FileName = fname,
-                                            FullPath = path
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                        continue;
-                    }
-
-                    // Stack frame lines associated with immediately preceding alloc event
-                    if (line.StartsWith("Stack,", StringComparison.Ordinal) && lastAllocKey != null)
-                    {
-                        if (active.TryGetValue(lastAllocKey, out var entry))
-                        {
-                            var parts = line.Split(',');
-                            if (parts.Length >= 4)
-                            {
-                                string frame = parts[parts.Length - 1].Trim();
-                                if (!string.IsNullOrEmpty(frame) && entry.Stack.Count < 24)
-                                {
-                                    // If -symbols didn't resolve raw address (e.g. -mergeonly / Tier 5), resolve via ImageLoad [Base, Base+Size)!
-                                    if (frame.StartsWith("0x", StringComparison.OrdinalIgnoreCase) &&
-                                        !frame.Contains("!") && !frame.Contains("+") &&
-                                        ulong.TryParse(frame.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong pc))
-                                    {
-                                        frame = ResolveAddressToModule(pc, loadedModules);
-                                    }
-                                    entry.Stack.Add(frame);
-                                    stackLines++;
-                                }
-                            }
-                        }
-                        continue;
-                    }
-
-                    bool isVirtAlloc = line.StartsWith("VirtualAlloc,", StringComparison.Ordinal) || line.StartsWith("VAlloc,", StringComparison.Ordinal);
-                    bool isVirtFree = line.StartsWith("VirtualFree,", StringComparison.Ordinal) || line.StartsWith("VFree,", StringComparison.Ordinal);
-                    bool isHeapAlloc = line.StartsWith("HeapAlloc,", StringComparison.Ordinal) || line.StartsWith("HeapRealloc,", StringComparison.Ordinal) || line.StartsWith("Heap/Alloc,", StringComparison.Ordinal) || line.StartsWith("Heap/Realloc,", StringComparison.Ordinal);
-                    bool isHeapFree = line.StartsWith("HeapFree,", StringComparison.Ordinal) || line.StartsWith("Heap/Free,", StringComparison.Ordinal);
-
-                    if (!isVirtAlloc && !isVirtFree && !isHeapAlloc && !isHeapFree)
-                    {
-                        lastAllocKey = null;
-                        continue;
-                    }
-
-                    if (!pidRx.IsMatch(line))
-                    {
-                        lastAllocKey = null;
-                        continue;
-                    }
-
-                    var cols = line.Split(',');
-                    if (cols.Length < 6) { lastAllocKey = null; continue; }
-
-                    long.TryParse(cols[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long tsUs);
-                    if (firstTsUs < 0) firstTsUs = tsUs;
-                    long relUs = tsUs - firstTsUs;
-
-                    int.TryParse(cols[3].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int tid);
-
-                    var hexMatches = hexAddrRx.Matches(line);
-                    if (hexMatches.Count == 0) { lastAllocKey = null; continue; }
-
-                    string kind = (isVirtAlloc || isVirtFree) ? "VirtualAlloc" : "WindowsHeap";
-                    // For Heap events, hexMatches[0] is HeapHandle and hexMatches[1] is AllocAddress.
-                    // For VirtualAlloc events, hexMatches[0] is BaseAddress.
-                    string addrHex = (kind == "WindowsHeap" && hexMatches.Count >= 2) ? hexMatches[1].Value : hexMatches[0].Value;
-                    string key = kind + ":" + addrHex;
-
-                    if (isVirtFree || isHeapFree)
-                    {
-                        active.Remove(key);
-                        lastAllocKey = null;
-                    }
-                    else
-                    {
-                        if (isVirtAlloc) virtAllocEvents++;
-                        else heapAllocEvents++;
-
-                        long size = 0;
-                        // Extract size column: prefer explicit decimal/hex size field after address
-                        for (int c = cols.Length - 1; c >= 4; c--)
-                        {
-                            string tok = cols[c].Trim();
-                            if (tok.Equals(addrHex, StringComparison.OrdinalIgnoreCase)) continue;
-                            if (tok.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
-                            {
-                                if (long.TryParse(tok.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out long v) && v > 0 && v < 8L * 1024 * 1024 * 1024)
-                                {
-                                    size = v;
-                                    break;
-                                }
-                            }
-                            else if (long.TryParse(tok, NumberStyles.Integer, CultureInfo.InvariantCulture, out long v2) && v2 > 0 && v2 < 8L * 1024 * 1024 * 1024)
-                            {
-                                size = v2;
-                                break;
-                            }
-                        }
-
-                        // Only count AIFO allocations created after warmup mark
-                        if (relUs >= warmupUs && size > 0)
-                        {
-                            active[key] = (kind, size, relUs, tid, new List<string>());
-                            lastAllocKey = key;
-                        }
-                        else
-                        {
-                            lastAllocKey = null;
-                        }
-                    }
-                }
+                while ((line = proc.StandardOutput.ReadLine()) != null) parser.Feed(line);
 
                 if (!proc.WaitForExit(600000))
                 {
@@ -656,30 +489,41 @@ namespace VdeStress.Attribution
                     return false;
                 }
                 errThread.Join(2000);
-                AppendDiag(diagLog, $"Dumper(sym={useSymbols}) rc={proc.ExitCode} lines={totalLines} modRanges={loadedModules.Count} vAlloc={virtAllocEvents} hAlloc={heapAllocEvents} stacks={stackLines} active={active.Count}");
-                if (proc.ExitCode != 0 && active.Count == 0 && totalLines < 20)
+                AppendDiag(diagLog, $"Dumper(sym={useSymbols}) rc={proc.ExitCode} lines={parser.Lines} vAlloc={parser.VirtualAllocs} hAlloc={parser.HeapAllocs} stacks={parser.StackLines} timeBase={parser.TimeBase} mismatch={parser.MarkerMismatchUs}us startErr={parser.StartErrorSeconds:F2}s");
+                if (proc.ExitCode != 0 && parser.Lines < 20)
                 {
                     errorMsg = stderrText.Trim();
                     return false;
                 }
             }
+            if (parser.MarkerMismatchUs > 50000)
+            {
+                // Both marks were found but do not agree with the run's clock: any time-based statement would be a guess.
+                errorMsg = $"跟踪文件的时间与运行记录对不上（相差 {parser.MarkerMismatchUs / 1000} ms）";
+                return false;
+            }
+            var active = parser.Outstanding();
+            var modulePaths = parser.ModulePaths;
+            report.TimeBase = parser.TimeBase;
+            fromSec = parser.WarmupUs / 1e6;
+            toSec = parser.EndUs == long.MaxValue ? 0 : parser.EndUs / 1e6;
 
             // Aggregate outstanding AIFO allocations by (Kind, TopAppModule, TopStackSignature)
             var grouped = new Dictionary<string, (string Kind, string Mod, string TopFrame, List<string> Stack, long Bytes, long Blocks, List<long> Sizes)>(StringComparer.Ordinal);
             long totalNative = 0;
 
-            foreach (var item in active.Values)
+            foreach (var item in active)
             {
-                totalNative += item.Size;
+                totalNative += item.Counted;
                 string topFrame = PickApplicationFrame(item.Stack);
                 string mod = ExtractModuleName(topFrame);
                 string sig = item.Kind + "|" + mod + "|" + topFrame;
 
                 if (!grouped.TryGetValue(sig, out var g))
                 {
-                    g = (item.Kind, mod, topFrame, item.Stack, 0, 0, new List<long>());
+                    g = (item.Kind, mod, topFrame, item.Stack ?? new List<string>(), 0, 0, new List<long>());
                 }
-                g.Bytes += item.Size;
+                g.Bytes += item.Counted;
                 g.Blocks += 1;
                 if (g.Sizes.Count < 256) g.Sizes.Add(item.Size);
                 grouped[sig] = g;
@@ -721,62 +565,7 @@ namespace VdeStress.Attribution
                 });
             }
 
-            // Correlate AIFO events with tool execution intervals when available
-            if (toolIntervals != null && toolIntervals.Count > 0 && active.Count > 0)
-            {
-                var toolMap = new Dictionary<string, ToolAttributionEntry>(StringComparer.Ordinal);
-                foreach (var iv in toolIntervals)
-                {
-                    if (!toolMap.TryGetValue(iv.ToolPath, out var entry))
-                    {
-                        entry = new ToolAttributionEntry { ToolPath = iv.ToolPath };
-                        toolMap[iv.ToolPath] = entry;
-                    }
-                    entry.Invocations++;
-                    entry.MeanElapsedMs += iv.ElapsedMs;
-                }
-                foreach (var e in toolMap.Values)
-                    if (e.Invocations > 0) e.MeanElapsedMs /= e.Invocations;
-
-                var sortedIntervals = toolIntervals
-                    .Select(iv => new
-                    {
-                        iv.ToolPath,
-                        iv.ThreadId,
-                        StartUs = (long)((iv.QpcStart - runT0Qpc) * 1_000_000.0 / Math.Max(1, qpcFreq)),
-                        EndUs = (long)((iv.QpcEnd - runT0Qpc) * 1_000_000.0 / Math.Max(1, qpcFreq))
-                    })
-                    .OrderBy(x => x.StartUs)
-                    .ToList();
-
-                foreach (var alloc in active.Values)
-                {
-                    var match = sortedIntervals.FirstOrDefault(iv => iv.ThreadId == alloc.Tid && alloc.TsUs >= iv.StartUs && alloc.TsUs <= iv.EndUs);
-                    if (match != null && toolMap.TryGetValue(match.ToolPath, out var te))
-                    {
-                        if (alloc.Kind == "VirtualAlloc") te.AttributedVirtualAllocBytes += alloc.Size;
-                        else te.AttributedHeapBytes += alloc.Size;
-                        string mod = ExtractModuleName(PickApplicationFrame(alloc.Stack));
-                        if (!string.IsNullOrEmpty(mod) && !te.RelatedModules.Contains(mod))
-                            te.RelatedModules.Add(mod);
-                        timelineReport.TotalAttributedBytes += alloc.Size;
-                    }
-                    else
-                    {
-                        timelineReport.CrossThreadOrFrameworkBytes += alloc.Size;
-                    }
-                }
-
-                foreach (var te in toolMap.Values)
-                {
-                    te.BytesPerRun = te.Invocations > 0 ? (double)te.TotalAttributedBytes / te.Invocations : 0;
-                    if (te.AttributedVirtualAllocBytes > te.AttributedHeapBytes)
-                        te.PrimaryCause = "原生 VirtualAlloc 大块内存增长";
-                    else if (te.AttributedHeapBytes > 0)
-                        te.PrimaryCause = "原生 Windows Heap 增长";
-                }
-                timelineReport.Tools = toolMap.Values.OrderByDescending(x => x.TotalAttributedBytes).ToList();
-            }
+            timelineReport = parser.MatchTools(toolIntervals, active, x => ExtractModuleName(PickApplicationFrame(x.Stack)));
             return true;
         }
 
@@ -855,11 +644,13 @@ namespace VdeStress.Attribution
             }
         }
 
-        private static void ExportXperfSummaryAction(
+        /// <returns>false when the summary covers the whole trace because this xperf rejected the time range</returns>
+        private static bool ExportXperfSummaryAction(
             string xperfPath,
             string inputArgs,
             int targetPid,
-            double warmupMarkSec,
+            double fromSec,
+            double toSec,
             string actionName,
             string actionArgs,
             string outFile,
@@ -869,14 +660,15 @@ namespace VdeStress.Attribution
         {
             try
             {
-                string rangeArg = warmupMarkSec > 1.0 ? $" -range {(long)Math.Floor(warmupMarkSec)}s 86400s" : "";
+                bool ranged = fromSec > 0;
+                string rangeArg = !ranged ? "" : $" -range {(long)Math.Floor(fromSec)}s {(toSec > 0 ? (long)Math.Ceiling(toSec) : 86400)}s";
                 string symArg = trySymbolsFirst ? "-symbols " : "";
 
                 int rc = RunXperfStatic(xperfPath, $"-i {inputArgs} -o \"{outFile}\" -tle -tti {symArg}-a {actionName} -pid {targetPid} {actionArgs}{rangeArg}", 180000, out string out1, env);
                 AppendDiag(diagLog, $"Action({actionName}, sym={trySymbolsFirst}, range=yes) rc={rc} size={(File.Exists(outFile) ? new FileInfo(outFile).Length : 0)}");
                 if (rc != 0 || !File.Exists(outFile) || new FileInfo(outFile).Length < 32)
                 {
-                    // Retry without -range
+                    ranged = false;
                     rc = RunXperfStatic(xperfPath, $"-i {inputArgs} -o \"{outFile}\" -tle -tti {symArg}-a {actionName} -pid {targetPid} {actionArgs}", 180000, out _, env);
                     AppendDiag(diagLog, $"Action({actionName}, sym={trySymbolsFirst}, range=no) rc={rc} size={(File.Exists(outFile) ? new FileInfo(outFile).Length : 0)}");
                 }
@@ -886,8 +678,9 @@ namespace VdeStress.Attribution
                     rc = RunXperfStatic(xperfPath, $"-i {inputArgs} -o \"{outFile}\" -tle -tti -a {actionName} -pid {targetPid} {actionArgs}", 180000, out _, env);
                     AppendDiag(diagLog, $"Action({actionName}, sym=false, range=no) rc={rc} size={(File.Exists(outFile) ? new FileInfo(outFile).Length : 0)}");
                 }
+                return ranged;
             }
-            catch { }
+            catch { return false; }
         }
 
         private static int ParseXperfActionSummaryFiles(string heapTxt, string vaTxt, NativeAllocTopReport report)

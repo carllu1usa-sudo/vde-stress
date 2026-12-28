@@ -342,12 +342,14 @@ namespace VdeStress.Analyzer
                 L("<h3>视觉工具</h3>");
                 string who = bis.SuspectedTools.Count > 0 ? string.Join("、", bis.SuspectedTools.Select(t => $"<code>{H(t)}</code>")) : "没有找到单个可疑工具";
                 string proof = bis.SuspectedTools.Count == 0 ? "" : bis.CounterProofVerified
-                    ? $"。只禁用它们再跑一遍，增长从每轮 {Kib(bis.BaselineRateBytesPerRun)} 降到 {Kib(Math.Max(0, bis.CounterProofRateBytesPerRun))}"
-                    : "。反证没有通过：禁用它们之后内存仍在增长，不能确认就是它们";
+                    ? $"。禁用它们再跑一遍，增长从每轮 {Kib(bis.BaselineRateBytesPerRun)} 降到 {Kib(Math.Max(0, bis.CounterProofRateBytesPerRun))}{(bis.RestoredRateBytesPerRun.HasValue ? $"；只恢复它们，又回到每轮 {Kib(bis.RestoredRateBytesPerRun.Value)}" : "")}"
+                    : bis.Steps.Count == 0 ? "" : "。没有通过验证，不能确认就是它们";
                 L($"<p>{who}{proof}。</p><p class=muted>{H(bis.SummaryChinese)}</p>");
+                foreach (var u in bis.Unresolved)
+                    L($"<details><summary>没有查清的 {u.Tools.Count} 个工具，每轮共 {Kib(u.BytesPerRun)}</summary><p class=muted>{H(u.Reason)}</p><p class='brk mono'>{string.Join("<br>", u.Tools.Select(H))}</p></details>");
                 if (bis.Steps.Count > 0)
                 {
-                    L($"<details><summary>排查过程，共 {bis.Steps.Count} 步</summary><div class=scroll><table><thead><tr><th class=n>步<th>测试内容<th class=n>启用工具<th class=n>连带上游<th class=n>每轮增长<th>结果</thead><tbody>");
+                    L($"<details><summary>排查过程，共 {bis.Steps.Count} 步</summary><p class=muted>工具按依赖顺序逐批加入。加入哪一批之后每轮增长变多，来源就在那一批里。</p><div class=scroll><table><thead><tr><th class=n>步<th>测试内容<th class=n>启用工具<th class=n>连带上游<th class=n>每轮增长<th>结果</thead><tbody>");
                     foreach (var st in bis.Steps)
                         L($"<tr><td class=n>{st.StepIndex}<td>{H(st.Label)}<td class=n>{st.EnabledTargetTools.Count}<td class=n>{st.PreservedUpstreamTools.Count}<td class=n>{F(st.NetGrowthBytesPerRun / 1024.0)} KiB<td>{(!st.ExecutionValid ? "无效：" + H(st.InvalidReason) : st.ExceedsThreshold ? "在增长" : "没有增长")}");
                     L("</tbody></table></div></details>");

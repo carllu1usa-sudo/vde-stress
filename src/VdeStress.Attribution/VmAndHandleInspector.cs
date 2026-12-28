@@ -84,15 +84,13 @@ namespace VdeStress.Attribution
 
             try
             {
-                // Track allocation bases that look like Windows Heaps (if AllocationBase matches a HeapID)
-                // Also inspect allocation groups
                 ulong addr = 0;
                 const ulong maxAddr = 0x7FFFFFFEFFFFUL;
                 int mbiSize = Marshal.SizeOf(typeof(Win32Native.MEMORY_BASIC_INFORMATION));
                 var sbFile = new StringBuilder(512);
 
                 // First pass: collect AllocationBase -> total committed size & characteristics
-                var allocTotals = new Dictionary<ulong, (long CommittedBytes, uint Type, int RegionCount, bool IsHeap, bool IsGuardStack, string MappedName)>();
+                var allocTotals = new Dictionary<ulong, (long CommittedBytes, uint Type, int RegionCount, bool IsGuardStack, string MappedName)>();
 
                 while (addr < maxAddr)
                 {
@@ -106,7 +104,6 @@ namespace VdeStress.Attribution
                     {
                         ulong allocBase = (ulong)mbi.AllocationBase.ToInt64();
                         bool isGuard = (mbi.Protect & 0x100) != 0; // PAGE_GUARD
-                        bool isHeap = heapBases.Contains(allocBase);
 
                         if (!allocTotals.TryGetValue(allocBase, out var entry))
                         {
@@ -117,7 +114,7 @@ namespace VdeStress.Attribution
                                 if (Win32Native.GetMappedFileName(hProc, mbi.BaseAddress, sbFile, (uint)sbFile.Capacity) > 0)
                                     mapped = Path.GetFileName(sbFile.ToString());
                             }
-                            entry = (0, mbi.Type, 0, isHeap, isGuard, mapped);
+                            entry = (0, mbi.Type, 0, isGuard, mapped);
                         }
                         entry.CommittedBytes += (long)regionSize;
                         entry.RegionCount += 1;
@@ -145,7 +142,7 @@ namespace VdeStress.Attribution
                     {
                         if (e.IsGuardStack)
                             AddBucket(snap.Buckets, "ThreadStack", SizeBucket(e.CommittedBytes), e.CommittedBytes);
-                        else if (e.IsHeap)
+                        else if (HeapRegions.IsHeap(kv.Key, e.CommittedBytes, heapBases, ReadMemory(hProc, kv.Key, HeapRegions.HeaderSize), a => ReadPointer(hProc, a)))
                             AddBucket(snap.Buckets, "WindowsHeap", $"HeapBase_{SizeBucket(e.CommittedBytes)}", e.CommittedBytes);
                         else
                             AddBucket(snap.Buckets, "VirtualAllocPrivate", SizeBucket(e.CommittedBytes), e.CommittedBytes);
@@ -162,6 +159,18 @@ namespace VdeStress.Attribution
             }
 
             return snap;
+        }
+
+        private static byte[] ReadMemory(IntPtr hProc, ulong address, int size)
+        {
+            var buf = new byte[size];
+            return Win32Native.ReadProcessMemory(hProc, (IntPtr)(long)address, buf, (UIntPtr)(uint)size, out var read) && read.ToUInt64() == (ulong)size ? buf : null;
+        }
+
+        private static ulong? ReadPointer(IntPtr hProc, ulong address)
+        {
+            var b = ReadMemory(hProc, address, 8);
+            return b == null ? (ulong?)null : BitConverter.ToUInt64(b, 0);
         }
 
         public static List<VmRegionDiffRecord> DiffVmSnapshots(VmSnapshot baseline, VmSnapshot end)

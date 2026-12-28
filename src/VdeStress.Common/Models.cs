@@ -437,6 +437,7 @@ namespace VdeStress.Common
         public long AttributedNativeBytes { get; set; }
         public double? AttributionCoveragePct { get; set; } // null = nothing to attribute / not evaluated; may exceed 100
         public string UnexplainedNote { get; set; } = "";
+        public string TimeBase { get; set; } = ""; // Markers | SessionStart | Unknown (see EtwTimeBase)
         public List<NativeAllocSource> TopSources { get; set; } = new List<NativeAllocSource>();
     }
 
@@ -472,6 +473,7 @@ namespace VdeStress.Common
         public bool ToolCallbacksObserved { get; set; }
         public long TotalAttributedBytes { get; set; }
         public long CrossThreadOrFrameworkBytes { get; set; }
+        public string Note { get; set; } = "";
         public List<ToolAttributionEntry> Tools { get; set; } = new List<ToolAttributionEntry>();
     }
 
@@ -493,6 +495,21 @@ namespace VdeStress.Common
         public bool ExceedsThreshold { get; set; }
     }
 
+    public class BisectSuspect
+    {
+        public string ToolPath { get; set; } = "";
+        /// <summary>Growth that appears when exactly this tool is added to a set that already contains everything it needs.</summary>
+        public double BytesPerRun { get; set; }
+    }
+
+    /// <summary>Tools among which growth was measured but could not be pinned to one of them.</summary>
+    public class BisectUnresolved
+    {
+        public List<string> Tools { get; set; } = new List<string>();
+        public double BytesPerRun { get; set; }
+        public string Reason { get; set; } = "";
+    }
+
     public class ToolBisectReport
     {
         public string StrategyUsed { get; set; } = "";
@@ -502,6 +519,11 @@ namespace VdeStress.Common
         public bool FrameworkLevelLeakDetected { get; set; }
         public bool CounterProofVerified { get; set; }
         public double CounterProofRateBytesPerRun { get; set; }
+        public double FrameworkRateBytesPerRun { get; set; }
+        /// <summary>Growth with only the suspects switched back on; null in reports without this check.</summary>
+        public double? RestoredRateBytesPerRun { get; set; }
+        public List<BisectSuspect> SuspectDetails { get; set; } = new List<BisectSuspect>();
+        public List<BisectUnresolved> Unresolved { get; set; } = new List<BisectUnresolved>();
         public string SummaryChinese { get; set; } = "";
         public List<BisectStepRecord> Steps { get; set; } = new List<BisectStepRecord>();
     }

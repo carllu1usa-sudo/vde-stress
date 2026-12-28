@@ -37,6 +37,28 @@ namespace VdeStress.Tests
             Assert.False(ocr.Disabled);
         }
 
+        /// <summary>Runs for 20 ms; reading its result afterwards takes 200 ms.</summary>
+        private sealed class SlowToRead
+        {
+            public void Run() => System.Threading.Thread.Sleep(20);
+            public object RunStatus { get { System.Threading.Thread.Sleep(200); return null; } }
+        }
+
+        [Fact]
+        public void Run_time_excludes_reading_the_results()
+        {
+            var adapter = new VdeToolBlockAdapter();
+            void Set(string field, object v) => typeof(VdeToolBlockAdapter).GetField(field, BindingFlags.NonPublic | BindingFlags.Instance).SetValue(adapter, v);
+            Set("_tbType", typeof(SlowToRead));
+            Set("_rootBlock", new SlowToRead());
+
+            var total = Stopwatch.StartNew();
+            var cap = adapter.ExecuteOnce(1, extractOutputs: false);
+            double ms = (cap.QpcRunEnd - cap.QpcRunStart) * 1000.0 / Win32Native.GetQpcFrequency();
+            Assert.True(total.ElapsedMilliseconds >= 200);
+            Assert.InRange(ms, 15, 150);
+        }
+
         [Fact]
         public void Stop_request_survives_every_host_write()
         {

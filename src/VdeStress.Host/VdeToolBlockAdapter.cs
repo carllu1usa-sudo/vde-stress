@@ -25,11 +25,7 @@ namespace VdeStress.Host
         private readonly List<(object Tool, string Path, string TypeName)> _orderedNodes = new List<(object, string, string)>();
 
         // Per-tool timeline tracking
-        private bool _timelineEnabled;
-        private int _currentSeq;
-        private Action<PerToolDeltaRecord> _onToolFinished;
-        private readonly Dictionary<object, (long QpcStart, long PrivBefore, long MgdBefore, int HndBefore, int Tid)> _activeToolStarts
-            = new Dictionary<object, (long, long, long, int, int)>();
+        private ToolTimelineLedger _ledger;
         private bool _eventsHooked;
         private readonly List<(object Tool, EventInfo Ev, Delegate Handler)> _hookedHandlers = new List<(object, EventInfo, Delegate)>();
 
@@ -336,48 +332,33 @@ namespace VdeStress.Host
         }
 
         // Named instance handlers required by InsToolBase's SmartWeakEvent (anonymous closures are rejected!)
+        private static ToolProbe Probe() => new ToolProbe
+        {
+            PrivateBytes = ReadSelfPrivateBytes(),
+            ManagedBytes = GC.GetTotalMemory(false),
+            Handles = ReadSelfHandleCount(),
+            Qpc = Win32Native.GetQpcTicks()
+        };
+
         private void OnChildToolRunning(object sender, EventArgs e)
         {
-            if (!_timelineEnabled || sender == null) return;
-            _activeToolStarts[sender] = (
-                Win32Native.GetQpcTicks(),
-                ReadSelfPrivateBytes(),
-                GC.GetTotalMemory(false),
-                ReadSelfHandleCount(),
-                (int)Win32Native.GetCurrentThreadId());
+            if (_ledger == null || sender == null) return;
+            _toolToPath.TryGetValue(sender, out string path);
+            _toolToType.TryGetValue(sender, out string typeName);
+            string fallback = sender.GetType().Name;
+            _ledger.Begin(sender, path ?? fallback, typeName ?? fallback, (int)Win32Native.GetCurrentThreadId(), Probe());
         }
 
         private void OnChildToolRan(object sender, EventArgs e)
         {
-            if (!_timelineEnabled || sender == null || _onToolFinished == null) return;
-            if (_activeToolStarts.TryGetValue(sender, out var st))
-            {
-                _activeToolStarts.Remove(sender);
-                long qEnd = Win32Native.GetQpcTicks();
-                long freq = Win32Native.GetQpcFrequency();
-                _toolToPath.TryGetValue(sender, out string path);
-                _toolToType.TryGetValue(sender, out string typeName);
-                _onToolFinished(new PerToolDeltaRecord
-                {
-                    Seq = _currentSeq,
-                    ToolPath = path ?? sender.GetType().Name,
-                    ToolType = typeName ?? sender.GetType().Name,
-                    ThreadId = st.Tid,
-                    QpcStart = st.QpcStart,
-                    QpcEnd = qEnd,
-                    ElapsedMs = (qEnd - st.QpcStart) * 1000.0 / Math.Max(1, freq),
-                    PrivateBytesDelta = ReadSelfPrivateBytes() - st.PrivBefore,
-                    ManagedBytesDelta = GC.GetTotalMemory(false) - st.MgdBefore,
-                    HandleDelta = ReadSelfHandleCount() - st.HndBefore
-                });
-            }
+            if (_ledger == null || sender == null) return;
+            _ledger.End(sender, Probe());
         }
 
-        public void EnablePerToolTimeline(bool enable, Action<PerToolDeltaRecord> onToolFinished)
+        public void EnablePerToolTimeline(ToolTimelineLedger ledger)
         {
-            _timelineEnabled = enable;
-            _onToolFinished = onToolFinished;
-            if (!enable || _eventsHooked) return;
+            _ledger = ledger;
+            if (ledger == null || _eventsHooked) return;
 
             EventHandler runningHandler = new EventHandler(OnChildToolRunning);
             EventHandler ranHandler = new EventHandler(OnChildToolRan);
@@ -400,16 +381,18 @@ namespace VdeStress.Host
 
         public ToolRunCapture ExecuteOnce(int seq, bool extractOutputs)
         {
-            _currentSeq = seq;
             var cap = new ToolRunCapture
             {
                 NodesTotal = _orderedNodes.Count
             };
 
+            MethodInfo runMeth = _tbType.GetMethod("Run", Type.EmptyTypes);
+            _ledger?.BeginRun(seq);
+            cap.QpcRunStart = Win32Native.GetQpcTicks();
             try
             {
-                MethodInfo runMeth = _tbType.GetMethod("Run", Type.EmptyTypes);
-                runMeth.Invoke(_rootBlock, null);
+                try { runMeth.Invoke(_rootBlock, null); }
+                finally { cap.QpcRunEnd = Win32Native.GetQpcTicks(); }
             }
             catch (TargetInvocationException tie)
             {
@@ -564,7 +547,7 @@ namespace VdeStress.Host
             _toolToType.Clear();
             _pathToTool.Clear();
             _orderedNodes.Clear();
-            _activeToolStarts.Clear();
+            _ledger = null;
         }
 
         private static readonly IntPtr CurrentProcessPseudoHandle = new IntPtr(-1);

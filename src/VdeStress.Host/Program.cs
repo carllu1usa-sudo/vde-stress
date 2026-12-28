@@ -133,8 +133,19 @@ namespace VdeStress.Host
             var layers = new AttributionLayersReport { Mode = config.Mode };
             VmSnapshot vmWarmup = null;
             HandleSnapshot hndWarmup = null;
-            var perToolTimeline = new List<PerToolDeltaRecord>();
-            var perToolTotals = new Dictionary<string, ToolAttributionEntry>(StringComparer.Ordinal);
+            ToolTimelineLedger ledger = null;
+            var etwMarkers = new List<EtwMarker>();
+
+            void AddEtwMarker(string name)
+            {
+                if (!config.UseEtwNativeTracking) return;
+                etwMarkers.Add(EtwMarkers.Emit(name));
+                Utilities.WriteJsonAtomic(Path.Combine(attrDir, EtwContext.MarkerFileName), etwMarkers);
+            }
+
+            // Created before the first snapshot so that its buffer is never mistaken for growth.
+            if ((isDiagnose || isBisect) && config.BisectStrategy != "bisect")
+                ledger = new ToolTimelineLedger(Win32Native.GetQpcFrequency());
 
             // Checkpoint 0: ColdStart (before loading ToolBlock)
             layers.Checkpoints.Add(CaptureCheckpoint("ColdStart", 0, forcedGc: false, note: "加载工程前基线"));
@@ -154,27 +165,7 @@ namespace VdeStress.Host
             layers.Checkpoints.Add(CaptureCheckpoint("PostLoad", 0, forcedGc: false, note: "加载工程后、首次运行前"));
 
             // Enable per-tool timeline capture in diagnose / bisect modes
-            if ((isDiagnose || isBisect) && config.BisectStrategy != "bisect")
-            {
-                adapter.EnablePerToolTimeline(true, rec =>
-                {
-                    // Store intervals for ETW correlation (capped to avoid unbounded RAM)
-                    if (perToolTimeline.Count < 200000) perToolTimeline.Add(rec);
-
-                    if (!perToolTotals.TryGetValue(rec.ToolPath, out var te))
-                    {
-                        te = new ToolAttributionEntry { ToolPath = rec.ToolPath, ToolType = rec.ToolType };
-                        perToolTotals[rec.ToolPath] = te;
-                    }
-                    te.Invocations++;
-                    te.MeanElapsedMs += rec.ElapsedMs;
-                    // Accumulate SIGNED net deltas so transient alloc+free noise cancels out across iterations!
-                    te.AttributedManagedBytes += rec.ManagedBytesDelta;
-                    long nativeDelta = rec.PrivateBytesDelta - rec.ManagedBytesDelta;
-                    te.AttributedHeapBytes += nativeDelta;
-                    te.AttributedHandleDelta += rec.HandleDelta;
-                });
-            }
+            if (ledger != null) adapter.EnablePerToolTimeline(ledger);
 
             // Prepare CSV writers
             string runsCsvPath = Path.Combine(dataDir, "runs.csv");
@@ -243,12 +234,14 @@ namespace VdeStress.Host
 
                     ToolRunCapture cap = adapter.ExecuteOnce(seq, extractScalars);
 
-                    long qRunEnd = Win32Native.GetQpcTicks();
+                    // Time the project itself. Reading hundreds of results through reflection afterwards is this tool's cost.
+                    long qExtStart = cap.QpcRunEnd;
+                    long qRunEnd = cap.QpcRunEnd;
+                    qStart = cap.QpcRunStart;
                     double elapsedMs = (qRunEnd - qStart) * 1000.0 / Math.Max(1, shared.QpcFreq);
                     string endUtc = DateTime.UtcNow.ToString("o");
 
-                    // Consistency comparison & sparse diff recording (timed separately as extraction_ms)
-                    long qExtStart = Win32Native.GetQpcTicks();
+                    // Reading and comparing the results is timed separately as extraction_ms
                     int statusChanged = 0;
                     int scalarChanged = 0;
                     double maxAbsDiff = 0.0;
@@ -376,8 +369,9 @@ namespace VdeStress.Host
                             ForceFullCompactGc();
                             layers.Checkpoints.Add(CaptureCheckpoint("WarmupEnd", seq, forcedGc: true, note: "诊断模式预热结束（GC后基线）"));
                             // Clear per-tool timeline accrued during warmup so Mode C only counts post-warmup steady growth
-                            perToolTimeline.Clear();
-                            perToolTotals.Clear();
+                            ledger?.Reset();
+                            // Mark the trace after the collection: what it freed was allocated during warm-up.
+                            AddEtwMarker(EtwMarkers.Warmup);
                             SignalAndWaitController(syncPrefix, "WarmupReady", "WarmupContinue");
                         }
                         else
@@ -441,47 +435,9 @@ namespace VdeStress.Host
                 if (hndWarmup == null) hndWarmup = VmAndHandleInspector.CaptureHandleSnapshot(shared.HostPid);
             }
 
-            // Save per-tool timeline intervals & lightweight delta summary (Mode B / C)
+            // Save the call intervals now; the per-tool totals follow once the real growth is known (Mode B / C)
             if (isDiagnose || isBisect)
-            {
-                var intervals = perToolTimeline.Select(x => new ToolExecutionInterval
-                {
-                    Seq = x.Seq,
-                    ToolPath = x.ToolPath,
-                    ThreadId = x.ThreadId,
-                    QpcStart = x.QpcStart,
-                    QpcEnd = x.QpcEnd,
-                    ElapsedMs = x.ElapsedMs
-                }).ToList();
-                Utilities.WriteJsonAtomic(Path.Combine(attrDir, "tool-intervals.json"), intervals);
-
-                var timelineSummary = new ToolTimelineAttributionReport
-                {
-                    Method = "STA_PerTool_QPC_MemoryDelta",
-                    ToolCallbacksObserved = adapter.ToolCallbacksSupported && perToolTotals.Count > 0
-                };
-                foreach (var te in perToolTotals.Values)
-                {
-                    // Clamp net totals to >= 0 only after summing all iterations
-                    if (te.AttributedManagedBytes < 0) te.AttributedManagedBytes = 0;
-                    if (te.AttributedHeapBytes < 0) te.AttributedHeapBytes = 0;
-                    if (te.AttributedHandleDelta < 0) te.AttributedHandleDelta = 0;
-                    if (te.Invocations > 0)
-                    {
-                        te.MeanElapsedMs /= te.Invocations;
-                        te.BytesPerRun = (double)te.TotalAttributedBytes / te.Invocations;
-                    }
-                    if (te.AttributedManagedBytes >= te.AttributedHeapBytes && te.AttributedManagedBytes > 0)
-                        te.PrimaryCause = "托管堆分配增长";
-                    else if (te.AttributedHeapBytes > 0)
-                        te.PrimaryCause = "原生私有内存增长";
-                    else if (te.AttributedHandleDelta > 0)
-                        te.PrimaryCause = "句柄增长";
-                    timelineSummary.TotalAttributedBytes += te.TotalAttributedBytes;
-                }
-                timelineSummary.Tools = perToolTotals.Values.OrderByDescending(x => x.TotalAttributedBytes).ThenByDescending(x => x.AttributedHandleDelta).ToList();
-                Utilities.WriteJsonAtomic(Path.Combine(attrDir, "tool-timeline-attrib.json"), timelineSummary);
-            }
+                Utilities.WriteJsonAtomic(Path.Combine(attrDir, "tool-intervals.json"), ledger?.Intervals() ?? new List<ToolExecutionInterval>());
 
             // ===== Seamless Post-Run Attribution Phase (Stage 0 -> Stage 1 GC+LOH -> Stage 2 Dispose/Clear+GC) =====
             if (config.EnablePostRunAttribution || isDiagnose || isBisect)
@@ -509,6 +465,14 @@ namespace VdeStress.Host
                 // In Mode B/C, notify controller to take ClrMD Snapshot B + GC Roots + VM/Handle diff BEFORE Disposing ToolBlock!
                 if (isDiagnose || isBisect)
                 {
+                    var warmCp = layers.Checkpoints.First(x => x.Stage == "WarmupEnd");
+                    var endCp = layers.Checkpoints[layers.Checkpoints.Count - 1];
+                    if (ledger != null)
+                    {
+                        var timeline = ledger.BuildReport(endCp.ManagedLiveBytes - warmCp.ManagedLiveBytes, endCp.PrivateBytes - warmCp.PrivateBytes);
+                        Utilities.WriteJsonAtomic(Path.Combine(attrDir, "tool-timeline-attrib.json"), timeline);
+                    }
+                    AddEtwMarker(EtwMarkers.End);
                     SignalAndWaitController(syncPrefix, "EndReady", "EndContinue");
                 }
 

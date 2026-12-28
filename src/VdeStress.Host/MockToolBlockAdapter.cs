@@ -62,8 +62,7 @@ namespace VdeStress.Host
 
         private StressConfig _config;
         private List<MockTool> _tools = new List<MockTool>();
-        private bool _timelineEnabled;
-        private Action<PerToolDeltaRecord> _onToolFinished;
+        private ToolTimelineLedger _ledger;
         private bool _disposed;
 
         public string TargetKind => "mock";
@@ -184,11 +183,18 @@ namespace VdeStress.Host
             }
         }
 
-        public void EnablePerToolTimeline(bool enable, Action<PerToolDeltaRecord> onToolFinished)
+        public void EnablePerToolTimeline(ToolTimelineLedger ledger)
         {
-            _timelineEnabled = enable && ToolCallbacksSupported;
-            _onToolFinished = onToolFinished;
+            _ledger = ToolCallbacksSupported ? ledger : null;
         }
+
+        private static ToolProbe Probe() => new ToolProbe
+        {
+            PrivateBytes = ReadSelfPrivateBytes(),
+            ManagedBytes = GC.GetTotalMemory(false),
+            Handles = ReadSelfHandleCount(),
+            Qpc = Win32Native.GetQpcTicks()
+        };
 
         private static readonly IntPtr CurrentProcessPseudoHandle = new IntPtr(-1);
 
@@ -215,6 +221,9 @@ namespace VdeStress.Host
                 NodesTotal = _tools.Count
             };
 
+            _ledger?.BeginRun(seq);
+            cap.QpcRunStart = Win32Native.GetQpcTicks();
+
             // Simulate native crash or hang if configured
             if (opt.CrashAtIteration > 0 && seq == opt.CrashAtIteration)
             {
@@ -234,7 +243,6 @@ namespace VdeStress.Host
 
             var producedOutputs = new HashSet<string>(StringComparer.Ordinal);
             int perToolWorkMs = Math.Max(0, opt.BaseWorkMs / Math.Max(1, _tools.Count));
-            long freq = Win32Native.GetQpcFrequency();
 
             foreach (var tool in _tools)
             {
@@ -257,11 +265,7 @@ namespace VdeStress.Host
                     continue;
                 }
 
-                long privBefore = _timelineEnabled ? ReadSelfPrivateBytes() : 0;
-                long mgdBefore = _timelineEnabled ? GC.GetTotalMemory(false) : 0;
-                int hndBefore = _timelineEnabled ? ReadSelfHandleCount() : 0;
-                long qStart = Win32Native.GetQpcTicks();
-                int tid = (int)Win32Native.GetCurrentThreadId();
+                _ledger?.Begin(tool, tool.Path, tool.TypeName, (int)Win32Native.GetCurrentThreadId(), Probe());
 
                 // Clean scratch work (native malloc + free)
                 int work = perToolWorkMs + (tool.Index == 1 ? extraMs : 0);
@@ -294,26 +298,7 @@ namespace VdeStress.Host
                     MockNativeInterop.Native_LeakHandles(opt.HandleLeakPerRun);
                 }
 
-                long qEnd = Win32Native.GetQpcTicks();
-                if (_timelineEnabled && _onToolFinished != null)
-                {
-                    long privAfter = ReadSelfPrivateBytes();
-                    long mgdAfter = GC.GetTotalMemory(false);
-                    int hndAfter = ReadSelfHandleCount();
-                    _onToolFinished(new PerToolDeltaRecord
-                    {
-                        Seq = seq,
-                        ToolPath = tool.Path,
-                        ToolType = tool.TypeName,
-                        ThreadId = tid,
-                        QpcStart = qStart,
-                        QpcEnd = qEnd,
-                        ElapsedMs = (qEnd - qStart) * 1000.0 / Math.Max(1, freq),
-                        PrivateBytesDelta = privAfter - privBefore,
-                        ManagedBytesDelta = mgdAfter - mgdBefore,
-                        HandleDelta = hndAfter - hndBefore
-                    });
-                }
+                _ledger?.End(tool, Probe());
 
                 producedOutputs.Add(tool.Path);
                 tool.LastStatus = "Accept";
@@ -331,6 +316,8 @@ namespace VdeStress.Host
                     cap.ScalarNumerics[key] = tool.LastOutput;
                 }
             }
+
+            cap.QpcRunEnd = Win32Native.GetQpcTicks();
 
             if (cap.Outcome == "OK" && opt.RejectEveryN > 0 && (seq % opt.RejectEveryN) == 0)
             {
