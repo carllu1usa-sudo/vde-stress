@@ -185,6 +185,8 @@ namespace VdeStress.Tests
         [InlineData("{'Cases':[{'Name':'a','Project':'x.tolb','Expect':[{'Output':'X','Truth':1}]}]}")]
         [InlineData("{'Cases':[{'Name':'a','Project':'x.tolb','ExpectStatus':'OK'}]}")]
         [InlineData("{'Rules':[{'Output':'X'}],'Cases':[{'Name':'a','Project':'x.tolb'}]}")]
+        [InlineData("{'Cases':[{'Name':'a','Project':'x.tolb','Images':{'R.In':'part*/a.bmp'}}]}")]
+        [InlineData("{'Cases':[{'Name':'a','Project':'x|y.tolb'}]}")]
         [InlineData("not json")]
         public void A_suite_with_a_mistake_is_refused(string json) => Assert.Throws<InvalidDataException>(() => LoadText(json));
 

@@ -61,8 +61,15 @@ namespace VdeStress.Common
 
         private void Check(string dir)
         {
-            string Full(string p) => Path.IsPathRooted(p) ? p : Path.GetFullPath(Path.Combine(dir, p));
             void Bad(string why) => throw new InvalidDataException("用例集有错：" + why);
+            string Full(string p)
+            {
+                // Only the folder goes through GetFullPath: the .NET Framework refuses the * of a file name there.
+                var (folder, name) = VerifyStep.Split(p ?? "");
+                if (folder.IndexOf('*') >= 0) Bad($"路径“{p}”里的 * 只能写在文件名里，不能写在文件夹里。");
+                if ((p ?? "").IndexOfAny(new[] { '"', '<', '>', '|', '?', '\0', '\n', '\r', '\t' }) >= 0) Bad($"路径“{p}”里有不能使用的字符。");
+                return Path.Combine(Path.GetFullPath(Path.Combine(dir, folder)), name);
+            }
 
             Rules = Rules ?? new List<VerifyRule>();
             if (Cases == null || Cases.Count == 0) Bad("没有任何用例（Cases）。");
@@ -177,9 +184,15 @@ namespace VdeStress.Common
             return steps;
         }
 
+        internal static (string Folder, string Name) Split(string path)
+        {
+            int cut = path.LastIndexOfAny(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }) + 1;
+            return (path.Substring(0, cut), path.Substring(cut));
+        }
+
         private static List<string> Find(string pattern)
         {
-            string dir = Path.GetDirectoryName(pattern), name = Path.GetFileName(pattern);
+            var (dir, name) = Split(pattern);
             var files = !Directory.Exists(dir) ? new List<string>()
                 : name.Contains("*") ? Directory.GetFiles(dir, name).OrderBy(f => f, StringComparer.Ordinal).ToList()
                 : File.Exists(pattern) ? new List<string> { pattern } : new List<string>();
