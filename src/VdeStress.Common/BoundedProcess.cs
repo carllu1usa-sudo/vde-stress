@@ -20,7 +20,7 @@ namespace VdeStress.Common
         /// Runs a child to completion or kills it at the deadline. Output is drained asynchronously: a sequential
         /// ReadToEnd() blocks until the child exits, which turns any later WaitForExit(timeout) into dead code.
         /// </summary>
-        public static BoundedProcessResult Run(ProcessStartInfo psi, int timeoutSeconds, Action<Process> kill, Func<bool> cancel = null)
+        public static BoundedProcessResult Run(ProcessStartInfo psi, int timeoutSeconds, Action<Process> kill, Func<bool> cancel = null, Action<Process> started = null)
         {
             psi.UseShellExecute = false;
             psi.RedirectStandardOutput = true;
@@ -46,6 +46,7 @@ namespace VdeStress.Common
                     else lock (sbOut) { if (!closed) errDone.Set(); }
                 };
                 p.Start();
+                started?.Invoke(p);
                 p.BeginOutputReadLine();
                 p.BeginErrorReadLine();
 

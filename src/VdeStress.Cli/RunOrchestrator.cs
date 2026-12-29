@@ -86,7 +86,7 @@ namespace VdeStress.Cli
             return env;
         }
 
-        private static void ApplyVdeEnvironment(ProcessStartInfo psi, string vdeRoot)
+        internal static void ApplyVdeEnvironment(ProcessStartInfo psi, string vdeRoot)
         {
             if (string.IsNullOrWhiteSpace(vdeRoot) || !Directory.Exists(vdeRoot)) return;
             string fullRoot = Path.GetFullPath(vdeRoot).TrimEnd('\\', '/');

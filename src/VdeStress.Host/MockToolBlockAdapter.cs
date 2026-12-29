@@ -214,6 +214,20 @@ namespace VdeStress.Host
             return 0;
         }
 
+        public bool ReadAllOutputs { get; set; }
+
+        private double _shift;
+
+        /// <summary>One input only: a "picture" is a text file with a number that moves every score.</summary>
+        public void SetInput(string target, string value, bool isFile)
+        {
+            if (target != "MockRoot/Preprocess/ImageAcquire_01.FileName") throw new InvalidDataException($"工程里没有这个输入：{target}");
+            if (!double.TryParse(isFile ? File.ReadAllText(value).Trim() : value, NumberStyles.Float, CultureInfo.InvariantCulture, out _shift))
+                throw new InvalidDataException("模拟图像里要写一个数字：" + value);
+        }
+
+        public void ResetInputs() => _shift = 0;
+
         public ToolRunCapture ExecuteOnce(int seq, bool extractOutputs)
         {
             var opt = _config.Mock ?? new MockScenarioOptions();
@@ -315,7 +329,7 @@ namespace VdeStress.Host
 
                 producedOutputs.Add(tool.Path);
                 tool.LastStatus = "Accept";
-                tool.LastOutput = 100.0 + tool.Index * 1.25;
+                tool.LastOutput = 100.0 + tool.Index * 1.25 + _shift;
                 if (tool.Index == 5 && opt.DriftAtIteration > 0 && seq >= opt.DriftAtIteration)
                 {
                     tool.LastOutput += opt.DriftDelta;

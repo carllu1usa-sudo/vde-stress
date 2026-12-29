@@ -80,7 +80,9 @@ namespace VdeStress.Analyzer
         }
 
         /// <summary>Every state has its own shape, so the report still reads in greyscale and with colour blindness.</summary>
-        private static string Icon(string status)
+        internal static string Css() => Resource("report.css");
+
+        internal static string Icon(string status)
         {
             const string open = "<svg viewBox='0 0 20 20' aria-hidden=true fill=none stroke=currentColor stroke-width=2 stroke-linecap=round stroke-linejoin=round>";
             switch (status)
@@ -111,6 +113,7 @@ namespace VdeStress.Analyzer
                 case "diagnose": return "追因";
                 case "bisect": return "工具定位";
                 case "reload": return "反复加载";
+                case "verify": return "结果比对";
                 default: return mode ?? "";
             }
         }

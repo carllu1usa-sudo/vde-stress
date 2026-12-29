@@ -21,16 +21,18 @@ namespace VdeStress.Cli
             public string ReportPath { get; set; }
         }
 
-        public static int RunAll(string outRoot)
+        /// <param name="only">Number of a single case; empty for all.</param>
+        public static int RunAll(string outRoot, string only = "")
         {
             Directory.CreateDirectory(outRoot);
             var results = new List<CaseResult>();
+            bool Wanted(string number) => string.IsNullOrEmpty(only) || only == number;
             Console.WriteLine("======================================================================");
             Console.WriteLine("  VDE 压测与内存增长归因工具 — Mock SUT 确定性验收套件（SRS 8.1）");
             Console.WriteLine("======================================================================");
 
             // Case 1: Clean Steady Run (no leak, verifies 48 MiB ToolBlock native working set freed on Dispose)
-            results.Add(RunCase("1. 干净稳态基线 + ToolBlock原生释放校验", () =>
+            if (Wanted("1")) results.Add(RunCase("1. 干净稳态基线 + ToolBlock原生释放校验", () =>
             {
                 var cfg = BaseMockConfig(outRoot, "case1_clean", "formal", maxIter: 40, warmupIter: 8);
                 cfg.Mock.RejectEveryN = 10; // Ensure normal business Reject is NOT counted as failure!
@@ -45,7 +47,7 @@ namespace VdeStress.Cli
             }));
 
             // Case 2: Managed Leak Injection -> Mode B ClrMD Top 1 + GC Root Chain
-            results.Add(RunCase("2. 托管泄漏注入 -> ClrMD Top类型与GC Root定位", () =>
+            if (Wanted("2")) results.Add(RunCase("2. 托管泄漏注入 -> ClrMD Top类型与GC Root定位", () =>
             {
                 var cfg = BaseMockConfig(outRoot, "case2_managed_leak", "diagnose", maxIter: 45, warmupIter: 10);
                 cfg.Mock.ManagedLeakBytesPerRun = 196 * 1024; // ~196 KB/run -> ~6.8 MiB post-warmup
@@ -62,7 +64,7 @@ namespace VdeStress.Cli
             }));
 
             // Case 3: Native Windows Heap Leak Injection -> Bucket 5 + WindowsHeap/Native Region + Non-Green Exit
-            results.Add(RunCase("3. 原生 Windows Heap 泄漏 -> 六维拆账 + 堆区域定位", () =>
+            if (Wanted("3")) results.Add(RunCase("3. 原生 Windows Heap 泄漏 -> 六维拆账 + 堆区域定位", () =>
             {
                 var cfg = BaseMockConfig(outRoot, "case3_native_heap", "formal", maxIter: 55, warmupIter: 10);
                 cfg.Mock.BaseWorkMs = 80; // ~4.4s steady run -> >=6 rolling trough windows
@@ -81,7 +83,7 @@ namespace VdeStress.Cli
             }));
 
             // Case 4: Native VirtualAlloc Large-Block Leak Injection -> Bucket 5 + VirtualAllocPrivate Region
-            results.Add(RunCase("4. 原生 VirtualAlloc 大块泄漏 -> 区域块大小分类定位", () =>
+            if (Wanted("4")) results.Add(RunCase("4. 原生 VirtualAlloc 大块泄漏 -> 区域块大小分类定位", () =>
             {
                 var cfg = BaseMockConfig(outRoot, "case4_virtualalloc", "formal", maxIter: 50, warmupIter: 10);
                 cfg.Mock.BaseWorkMs = 80; // ~4s steady run -> >=6 rolling trough windows
@@ -97,7 +99,7 @@ namespace VdeStress.Cli
             }));
 
             // Case 5: Handle Leak + Sustained Slow-State + Scalar Drift + Offline Tolerance Re-analysis
-            results.Add(RunCase("5. 句柄泄漏 + 持续慢态 + 标量漂移与离线容差重算", () =>
+            if (Wanted("5")) results.Add(RunCase("5. 句柄泄漏 + 持续慢态 + 标量漂移与离线容差重算", () =>
             {
                 var cfg = BaseMockConfig(outRoot, "case5_handle_slow_drift", "formal", maxIter: 60, warmupIter: 8);
                 cfg.Mock.BaseWorkMs = 15;
@@ -124,7 +126,7 @@ namespace VdeStress.Cli
             }));
 
             // Case 6: Watchdog Hang Kill (+ MiniDump) & Native Access Violation (0xC0000005)
-            results.Add(RunCase("6. 看门狗强杀卡死(MiniDump) + 原生 0xC0000005 崩溃留证", () =>
+            if (Wanted("6")) results.Add(RunCase("6. 看门狗强杀卡死(MiniDump) + 原生 0xC0000005 崩溃留证", () =>
             {
                 // 6a: Hang -> Watchdog triggers, writes MiniDump, returns ExitCode 5
                 var hangCfg = BaseMockConfig(outRoot, "case6a_hang", "formal", maxIter: 100, warmupIter: 2);
@@ -148,7 +150,7 @@ namespace VdeStress.Cli
             }));
 
             // Case 7: Mode C Multi-Leak Dependency-Aware Tool Localization (Path C1 + Path C2!)
-            results.Add(RunCase("7. 模式C(P0) 多泄漏源工具定位：路径C1时间线 + 路径C2依赖感知二分", () =>
+            if (Wanted("7")) results.Add(RunCase("7. 模式C(P0) 多泄漏源工具定位：路径C1时间线 + 路径C2依赖感知二分", () =>
             {
                 // 7a: Path C1 (Per-tool timeline correlation with callbacks enabled)
                 var c1Cfg = BaseMockConfig(outRoot, "case7a_modeC_timeline", "bisect", maxIter: 30, warmupIter: 5);
@@ -189,6 +191,52 @@ namespace VdeStress.Cli
                 return (ok, $"C1命中=[{string.Join(",", rep1?.SuspectedTools ?? new List<string>())}]; C2({rep2?.Steps.Count}步)命中=[{string.Join(",", rep2?.SuspectedTools ?? new List<string>())}], 反证={rep2?.CounterProofVerified}", Path.Combine(dir2, "analysis", "report.html"));
             }));
 
+            // Case 8: comparison with approved baselines and known truths, including the error a comparison with the first run cannot see
+            if (Wanted("8")) results.Add(RunCase("8. 基准与真值比对 -> 首轮就错、结果漂移、崩溃隔离", () =>
+            {
+                string dir = Path.Combine(outRoot, "case8_verify");
+                Directory.CreateDirectory(dir);
+                void Image(double shift) => File.WriteAllText(Path.Combine(dir, "part-1.txt"), shift.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                string Suite(string name, MockScenarioOptions mock, double truth)
+                {
+                    const string score = "MockRoot/Vision2D/BlobMeasure_05.Score", image = "MockRoot/Preprocess/ImageAcquire_01.FileName";
+                    var s = new VerifySuite { Name = name, Mock = mock };
+                    s.Cases.Add(new VerifyCase { Name = "First", Project = "mock", Images = { [image] = "part-*.txt" }, Expect = { new VerifyExpectation { Output = score, Truth = truth, Tolerance = 0.01 } } });
+                    s.Cases.Add(new VerifyCase { Name = "Second", Project = "mock" });
+                    string path = Path.Combine(dir, name + VerifySuite.Extension);
+                    Utilities.WriteJsonAtomic(path, s);
+                    return path;
+                }
+                (int Rc, string Dir, List<VerifyCaseVerdict> Cases) Run(string suite)
+                {
+                    var before = new HashSet<string>(Directory.GetDirectories(dir));
+                    int rc = VerifyRunner.Execute(suite, new StressConfig { OutputRoot = dir, AllowSideEffects = true, SingleRunTimeoutSeconds = 30 });
+                    string run = Directory.GetDirectories(dir).Single(d => !before.Contains(d) && d.Contains("_verify_"));
+                    return (rc, run, Utilities.FromJson<List<VerifyCaseVerdict>>(File.ReadAllText(VerifyFiles.Verdicts(run))));
+                }
+                var fast = new MockScenarioOptions { BaseWorkMs = 1 };
+
+                Image(0.5); // the tool then reports 106.25 + 0.5
+                string good = Suite("good", fast, 106.75);
+                var first = Run(good);                       // truth reached, nothing approved for "Second"
+                int approved = VerifyRunner.Approve(first.Dir, "", "verify-mock");
+                var again = Run(good);                       // the same: all correct
+                Image(0.7);
+                var changedImage = Run(good);                // truth missed, baseline does not apply to this image
+                Image(0.5);
+                var wrong = Run(Suite("wrong", fast, 107.5)); // wrong from the first run on
+                var drift = Run(Suite("drift", new MockScenarioOptions { BaseWorkMs = 1, DriftAtIteration = 5, DriftDelta = 0.5 }, 106.75)); // runs 1-3 are "First"
+                var crash = Run(Suite("crash", new MockScenarioOptions { BaseWorkMs = 1, CrashAtIteration = 2 }, 106.75));
+
+                bool ok = first.Rc == ExitCodes.Warn && first.Cases[0].Status == VerdictStatus.Green && first.Cases[1].Status == VerdictStatus.NotEvaluated
+                    && approved == ExitCodes.Pass && again.Rc == ExitCodes.Pass && again.Cases.All(c => c.Compared > 0)
+                    && changedImage.Rc == ExitCodes.Fail && changedImage.Cases[0].Status == VerdictStatus.Red && changedImage.Cases[1].Status == VerdictStatus.Green
+                    && wrong.Cases[0].Status == VerdictStatus.Red
+                    && drift.Cases[0].Status == VerdictStatus.Green && drift.Cases[1].Unstable.Count == 1
+                    && crash.Cases.All(c => c.Status == VerdictStatus.Red && c.Reason.Contains("崩溃"));
+                return (ok, $"首次={first.Rc}, 确认后={again.Rc}, 换图={changedImage.Rc}, 首轮就错={wrong.Cases[0].Status}, 漂移输出={drift.Cases[1].Unstable.Count}, 崩溃={crash.Cases.Count(c => c.Status == VerdictStatus.Red)}/2", Path.Combine(changedImage.Dir, "analysis", "report.html"));
+            }));
+
             Console.WriteLine();
             Console.WriteLine("----------------------------- 验收汇总 -----------------------------");
             int passed = 0;
@@ -201,7 +249,7 @@ namespace VdeStress.Cli
                     Console.WriteLine($"       报告: {r.ReportPath}");
             }
             Console.WriteLine($"总计: {passed}/{results.Count} 项通过");
-            return passed == results.Count ? ExitCodes.Pass : ExitCodes.Fail;
+            return passed == results.Count && passed > 0 ? ExitCodes.Pass : ExitCodes.Fail;
         }
 
         private static CaseResult RunCase(string name, Func<(bool Passed, string Detail, string ReportPath)> fn)

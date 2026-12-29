@@ -145,7 +145,7 @@ namespace VdeStress.Gui
 
         private void SetLiveLayout(bool running)
         {
-            bool self = _shown?.Action == "verify-mock";
+            bool self = _shown?.Action == "verify-mock" || _shown?.Action == "verify"; // no memory curve
             PanelProgress.Visibility = Show(running);
             PanelMetrics.Visibility = Show(running && !self);
             PanelChart.Visibility = Show(!self && (running || _series.Points.Count > 1));
@@ -217,6 +217,11 @@ namespace VdeStress.Gui
             string dir = _run.RunDir;
             string step = "";
             double stepPct = -1;
+            if (_run.Action == "verify")
+            {
+                ShowState("正在比对结果", "每个用例跑完后，和真值、已确认的基准比较。进度见下方日志。", stepPct, double.NaN);
+                return;
+            }
             string progress = Path.Combine(dir, "bisect-progress.json");
             if (File.Exists(progress))
             {
@@ -379,7 +384,7 @@ namespace VdeStress.Gui
             if (run.Action == "verify-mock")
             {
                 Head(rc == 0 ? VerdictStatus.Green : VerdictStatus.Red, rc == 0 ? "自检通过" : rc == null ? "自检没有完成" : "自检没有全部通过");
-                TxtLead.Text = rc == 0 ? "7 个模拟工程的结论都与已知答案一致。" : "请查看下方日志里标为 FAIL 的项目。";
+                TxtLead.Text = rc == 0 ? "8 组模拟测试的结论都与已知答案一致。" : "请查看下方日志里标为 FAIL 的项目。";
                 return;
             }
             if (s == null)
@@ -397,7 +402,13 @@ namespace VdeStress.Gui
             TxtLead.Text = (aborted ? "这次测试被提前停止，结论只针对已跑的部分。\n" : "") + $"共 {s.TotalRuns:N0} 轮，{RunPlanAdvisor.Format((long)s.ActualDurationSeconds)}。";
 
             foreach (var n in s.NextSteps) PanelNext.Children.Add(NextStepRow(n));
-            PanelNext.Visibility = Show(s.NextSteps.Count > 0);
+            if (s.AwaitingApproval > 0)
+            {
+                var approve = new Wpf.Ui.Controls.Button { Content = $"确认为基准（{s.AwaitingApproval} 个用例）", Margin = new Thickness(0, 4, 0, 4) };
+                approve.Click += async (o, e) => { if (await ApproveAsync(run.RunDir, approve)) ShowResult(run, rc, RunProcess.Summary(run.RunDir)); };
+                PanelNext.Children.Add(approve);
+            }
+            PanelNext.Visibility = Show(PanelNext.Children.Count > 0);
             foreach (var v in s.Verdicts) PanelVerdicts.Children.Add(VerdictRow(v, v == s.Verdicts.Last()));
         }
 

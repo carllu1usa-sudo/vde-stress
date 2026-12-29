@@ -92,7 +92,8 @@ namespace VdeStress.Common
 
         /// <summary>Upper estimate, including loading, analysis and report.</summary>
         public static long EstimateSeconds(string mode, int durationS, int bisectMaxSteps = 24) =>
-            mode == "bisect" ? (long)bisectMaxSteps * (durationS + 60) : durationS + (mode == "diagnose" ? 420 : 180);
+            mode == "verify" ? 0 // not known before: depends on the cases
+            : mode == "bisect" ? (long)bisectMaxSteps * (durationS + 60) : durationS + (mode == "diagnose" ? 420 : 180);
 
         public static string Format(long sec)
         {

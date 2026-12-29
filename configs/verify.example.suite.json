@@ -1,0 +1,32 @@
+{
+  "Name": "定位与测量",
+  "Tolerance": 0,
+  "Repeat": 3,
+  "Rules": [
+    { "Output": "*.ProcessTime", "Ignore": true },
+    { "Output": "*.Score", "Tolerance": 0.001 }
+  ],
+  "Cases": [
+    {
+      "Name": "圆孔直径 标定件 12.5mm",
+      "Project": "D:\\Projects\\Hole.tolb",
+      "Images": { "Hole.InputImage": "images\\hole-12.5mm_*.bmp" },
+      "Expect": [
+        { "Output": "Hole/FindCircle.Diameter", "Truth": 12.5, "Tolerance": 0.02, "Max3Sigma": 0.01 }
+      ]
+    },
+    {
+      "Name": "读码",
+      "Project": "D:\\Projects\\Code.tolb",
+      "Images": { "Code/ImageFile.FileName": "images\\code-01.bmp" },
+      "Values": { "Code/Reader.Timeout": "500" },
+      "Expect": [ { "Output": "Code/Reader.Text", "Text": "SN-0012" } ]
+    },
+    {
+      "Name": "空白图应当报错而不是崩溃",
+      "Project": "D:\\Projects\\Hole.tolb",
+      "Images": { "Hole.InputImage": "images\\blank.bmp" },
+      "ExpectStatus": "Error"
+    }
+  ]
+}

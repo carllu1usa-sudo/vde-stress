@@ -394,6 +394,62 @@ namespace VdeStress.Host
             _eventsHooked = true;
         }
 
+        public bool ReadAllOutputs { get; set; }
+
+        private readonly Dictionary<string, (Action<object> Set, object Original, object Mine)> _inputs = new Dictionary<string, (Action<object>, object, object)>(StringComparer.OrdinalIgnoreCase);
+
+        public void SetInput(string target, string value, bool isFile)
+        {
+            // Tool names may contain dots themselves: the longest path that fits is meant.
+            string path = _pathToTool.Keys.Where(p => target.StartsWith(p + ".", StringComparison.OrdinalIgnoreCase)).OrderByDescending(p => p.Length).FirstOrDefault();
+            if (path == null) throw new InvalidDataException($"工程里没有这个工具：{target}");
+            object owner = _pathToTool[path];
+            string name = target.Substring(path.Length + 1);
+
+            Action<object> set;
+            object current;
+            Type type;
+            object terminal = (SafeGetProp(owner, "Inputs") as IEnumerable)?.Cast<object>().FirstOrDefault(t => t != null && string.Equals(GetPropString(t, "Name"), name, StringComparison.OrdinalIgnoreCase));
+            if (terminal != null)
+            {
+                // What comes through the link would overwrite the value as soon as the project runs.
+                if (SafeGetProp(terminal, "FromLink") != null) throw new InvalidDataException($"{target} 连着上游工具，设置了也不起作用。请改设上游工具的输入。");
+                current = SafeGetProp(terminal, "Value");
+                type = SafeGetProp(terminal, "ValueType") as Type;
+                set = v => terminal.GetType().GetProperty("Value").SetValue(terminal, v);
+            }
+            else
+            {
+                var parts = name.Split('.');
+                PropertyInfo Find(object o, string n) => o.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance).FirstOrDefault(p => p.GetIndexParameters().Length == 0 && string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase));
+                foreach (string part in parts.Take(parts.Length - 1))
+                    owner = Find(owner, part)?.GetValue(owner) ?? throw new InvalidDataException($"{target} 里的 {part} 不存在或是空的");
+                var last = Find(owner, parts[parts.Length - 1]);
+                if (last == null || !last.CanWrite || last.GetSetMethod() == null) throw new InvalidDataException($"{path} 没有可以设置的输入或属性：{name}");
+                current = last.CanRead ? last.GetValue(owner) : null;
+                type = last.PropertyType;
+                object holder = owner;
+                set = v => last.SetValue(holder, v);
+            }
+
+            object mine = isFile ? SdkValues.FromFile(value, type, current) : SdkValues.FromText(value, type, current);
+            try { set(mine); }
+            catch (Exception ex) { throw new InvalidDataException($"{target} 不接受这个值：{(ex.InnerException ?? ex).Message}"); }
+            bool again = _inputs.TryGetValue(target, out var before);
+            _inputs[target] = (set, again ? before.Original : current, mine);
+            if (again) (before.Mine as IDisposable)?.Dispose();
+        }
+
+        public void ResetInputs()
+        {
+            foreach (var i in _inputs.Values)
+            {
+                i.Set(i.Original);
+                (i.Mine as IDisposable)?.Dispose();
+            }
+            _inputs.Clear();
+        }
+
         public ToolRunCapture ExecuteOnce(int seq, bool extractOutputs)
         {
             var cap = new ToolRunCapture
@@ -521,6 +577,10 @@ namespace VdeStress.Host
                                 cap.ScalarValues[fullKey] = norm;
                                 cap.ScalarNumerics[fullKey] = num;
                             }
+                            else if (ReadAllOutputs)
+                            {
+                                SdkValues.Flatten(fullKey, val, cap.ScalarValues, cap.UncheckedNonScalarOutputs);
+                            }
                             else if (seq == 1)
                             {
                                 cap.UncheckedNonScalarOutputs.Add($"{fullKey} ({val.GetType().Name})");
@@ -578,6 +638,7 @@ namespace VdeStress.Host
         public void ReleaseAllReferences()
         {
             _rootBlock = null;
+            _inputs.Clear();
             _toolToPath.Clear();
             _toolToType.Clear();
             _pathToTool.Clear();

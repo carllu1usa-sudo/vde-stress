@@ -52,6 +52,10 @@ namespace VdeStress.Host
                         {
                             exitCode = RunPreflight(config, workingProject, outFilePath);
                         }
+                        else if (action.Equals("verify", StringComparison.OrdinalIgnoreCase))
+                        {
+                            exitCode = VerifyCases.Run(config, opts["batch"], runDir, () => CreateAdapter(config));
+                        }
                         else
                         {
                             exitCode = RunExecution(config, workingProject, runDir, mmfName, syncPrefix);

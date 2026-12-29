@@ -82,7 +82,8 @@ namespace VdeStress.Gui
             g.Children.Add(icon);
 
             string mode = RunModes.Name(s.Mode);
-            string facts = $"{it.When:yyyy-MM-dd HH:mm}　{mode}　{RunPlanAdvisor.Format((long)s.ActualDurationSeconds)}，{s.TotalRuns:N0} 轮　内存 {Num(s.SteadyP50PrivateMiB, 0)} MiB"
+            string facts = s.Mode == "verify" ? $"{it.When:yyyy-MM-dd HH:mm}　{mode}　共运行 {s.TotalRuns:N0} 次"
+                : $"{it.When:yyyy-MM-dd HH:mm}　{mode}　{RunPlanAdvisor.Format((long)s.ActualDurationSeconds)}，{s.TotalRuns:N0} 轮　内存 {Num(s.SteadyP50PrivateMiB, 0)} MiB"
                 + (s.TrendEvaluated ? $"　增长 {(s.HacSlopeMiBPerHour >= 0 ? "+" : "−")}{Num(Math.Abs(s.HacSlopeMiBPerHour), 2)} MiB/时" : "");
             var text = new StackPanel
             {
@@ -104,12 +105,43 @@ namespace VdeStress.Gui
             var folder = new Wpf.Ui.Controls.Button { Content = "文件夹", Margin = new Thickness(8, 0, 0, 0) };
             folder.Click += (o, e) => Open(it.Dir);
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Children = { open, redo, folder } };
+            if (s.AwaitingApproval > 0)
+            {
+                var approve = new Wpf.Ui.Controls.Button { Content = "确认为基准", Margin = new Thickness(8, 0, 0, 0), ToolTip = "核对报告里的输出后，以后每次都和这次比较" };
+                approve.Click += async (o, e) => { if (await ApproveAsync(it.Dir, approve)) RefreshHistory(); };
+                buttons.Children.Insert(1, approve);
+            }
             Grid.SetColumn(buttons, 2);
             g.Children.Add(buttons);
 
             var row = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Child = g };
             row.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
             return row;
+        }
+
+        /// <summary>Asks first: a wrong baseline makes every later "correct" worthless.</summary>
+        private async Task<bool> ApproveAsync(string dir, Wpf.Ui.Controls.Button btn)
+        {
+            if (!File.Exists(CliPath)) return false;
+            TextBlock Text(string s) => new TextBlock { Text = s, TextWrapping = TextWrapping.Wrap, MaxWidth = 420 };
+            var ask = new Wpf.Ui.Controls.MessageBox
+            {
+                Title = "确认为基准", Content = Text($"以后每次比对都以这次的输出为准，并记下由 {Environment.UserName} 确认。\n请先打开报告，核对输出是否正确。原来的基准会保留一份。"),
+                PrimaryButtonText = "已核对，确认", CloseButtonText = "取消", Owner = this
+            };
+            if (await ask.ShowDialogAsync() != Wpf.Ui.Controls.MessageBoxResult.Primary) return false;
+            btn.IsEnabled = false;
+            string problem = "";
+            try
+            {
+                var r = await Task.Run(() => BoundedProcess.Run(new ProcessStartInfo(CliPath, $"approve --run-dir {Quote(dir)}") { StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 }, 300, p => p.Kill()));
+                if (r.TimedOut) problem = "超过 5 分钟没有完成，已终止。";
+                else if (r.ExitCode != ExitCodes.Pass) problem = (r.StdOut + r.StdErr).Trim();
+            }
+            catch (Exception ex) { problem = "没有确认成功：" + ex.Message; }
+            if (problem.Length > 0)
+                await new Wpf.Ui.Controls.MessageBox { Title = "确认为基准", Content = Text(problem), CloseButtonText = "知道了", Owner = this }.ShowDialogAsync();
+            return true;
         }
 
         private async Task ReanalyzeAsync(string dir, Wpf.Ui.Controls.Button btn)

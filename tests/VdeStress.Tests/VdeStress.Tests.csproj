@@ -17,6 +17,7 @@
     <Compile Include="..\..\src\VdeStress.Analyzer\*.cs" LinkBase="Analyzer" />
     <EmbeddedResource Include="..\..\src\VdeStress.Analyzer\ReportAssets\*" LogicalName="VdeStress.Report.%(Filename)%(Extension)" />
     <Compile Include="..\..\src\VdeStress.Host\VdeToolBlockAdapter.cs" LinkBase="Host" />
+    <Compile Include="..\..\src\VdeStress.Host\SdkValues.cs" LinkBase="Host" />
     <Compile Include="..\..\src\VdeStress.Host\IToolBlockAdapter.cs" LinkBase="Host" />
     <Compile Include="..\..\src\VdeStress.Host\ToolTimelineLedger.cs" LinkBase="Host" />
     <Compile Include="..\..\src\VdeStress.Cli\BisectSearch.cs" LinkBase="Cli" />

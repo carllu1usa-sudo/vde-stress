@@ -230,7 +230,7 @@ namespace VdeStress.Gui
         {
             var files = (e.Data.GetData(DataFormats.FileDrop) as string[]) ?? new string[0];
             // Several projects at once can only be meant for the plan.
-            if (TabQueue.IsChecked == true || files.Count(f => f.EndsWith(".tolb", StringComparison.OrdinalIgnoreCase)) > 1)
+            if (TabQueue.IsChecked == true || files.Count(IsPlanFile) > 1 || files.Any(VerifySuite.IsSuite))
             {
                 AddToPlan(files);
                 TabQueue.IsChecked = true;

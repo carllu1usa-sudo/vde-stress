@@ -29,16 +29,24 @@ namespace VdeStress.Common
         public string ProjectPath { get; set; } = "";
         public bool UseMock { get; set; }
         public string Label { get; set; } = "";
-        public string Mode { get; set; } = "run"; // run | diagnose | bisect | reload-cycle
+        public string Mode { get; set; } = "run"; // run | diagnose | bisect | reload-cycle | verify
         public int DurationSeconds { get; set; } = 18000; // of each step when Mode is bisect
         public int WarmupSeconds { get; set; } = 1200;
         public int WindowSeconds { get; set; } = 300;
 
         [Newtonsoft.Json.JsonIgnore]
-        public string Name => UseMock ? "模拟工程" : Path.GetFileNameWithoutExtension(ProjectPath);
+        public string Name => UseMock ? "模拟工程" : IsSuite ? Path.GetFileName(ProjectPath).Substring(0, Path.GetFileName(ProjectPath).Length - VerifySuite.Extension.Length) : Path.GetFileNameWithoutExtension(ProjectPath);
+
+        /// <summary>A file with cases instead of a project. Can only be compared, not stress-tested.</summary>
+        [Newtonsoft.Json.JsonIgnore]
+        public bool IsSuite => VerifySuite.IsSuite(ProjectPath);
+
+        /// <summary>A comparison ends when its cases are through.</summary>
+        [Newtonsoft.Json.JsonIgnore]
+        public string LengthText => Mode == "verify" ? "" : (Mode == "bisect" ? "每步 " : "") + RunPlanAdvisor.Format(DurationSeconds);
 
         [Newtonsoft.Json.JsonIgnore]
-        public string Title => $"{Name}　{RunModes.Name(Mode)}　{(Mode == "bisect" ? "每步 " : "")}{RunPlanAdvisor.Format(DurationSeconds)}";
+        public string Title => $"{Name}　{RunModes.Name(Mode)}　{LengthText}".TrimEnd('　');
 
         public RunTask Copy(string id) => new RunTask
         {
@@ -49,6 +57,9 @@ namespace VdeStress.Common
         public string Arguments(RunOptions o)
         {
             string Q(string s) => RunProcess.Quote(s);
+            if (Mode == "verify")
+                return "verify" + (UseMock ? " --target mock" : $" --suite {Q(ProjectPath)}") + (string.IsNullOrWhiteSpace(o.VdeRoot) ? "" : $" --vde-root {Q(o.VdeRoot)}")
+                    + $" --out {Q(o.OutputRoot)}" + (o.AllowSideEffects ? " --allow-side-effects" : "") + (o.StrictChildException ? " --strict-child-exception" : "");
             string a = Mode + (UseMock ? " --target mock" : $" --target vde --project {Q(ProjectPath)}") + $" --vde-root {Q(o.VdeRoot)}"
                 + $" --label {Q(string.IsNullOrWhiteSpace(Label) ? Name : Label)}"
                 + (Mode == "bisect" ? $" --step-seconds {DurationSeconds} --strategy auto" : $" --duration {DurationSeconds}")
@@ -66,6 +77,9 @@ namespace VdeStress.Common
     {
         public static readonly string[] All = { "run", "diagnose", "bisect", "reload-cycle" };
 
+        /// <summary>Also what has no duration to choose.</summary>
+        public static readonly string[] ForPlan = { "run", "diagnose", "bisect", "reload-cycle", "verify" };
+
         public static string Name(string mode)
         {
             switch (mode)
@@ -74,6 +88,7 @@ namespace VdeStress.Common
                 case "bisect": return "工具定位";
                 case "reload-cycle":
                 case "reload": return "反复加载";
+                case "verify": return "结果比对";
                 default: return "标准压测";
             }
         }

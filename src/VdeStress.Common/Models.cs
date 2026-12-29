@@ -677,6 +677,8 @@ namespace VdeStress.Common
 
         // Stability
         public int TotalRuns { get; set; }
+        /// <summary>Result comparison: cases whose outputs a person should look at and approve as the baseline.</summary>
+        public int AwaitingApproval { get; set; }
         public int ValidRuns { get; set; }
         public int AcceptRuns { get; set; }
         public int RejectRuns { get; set; }

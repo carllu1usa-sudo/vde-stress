@@ -113,7 +113,7 @@ namespace VdeStress.Gui
                 PanelQueue.Children.Clear();
                 for (int i = 0; i < _plan.Tasks.Count; i++) PanelQueue.Children.Add(QueueRow(_plan.Tasks[i], i, busy));
                 if (_plan.Tasks.Count == 0)
-                    PanelQueue.Children.Add(new TextBlock { Text = "点“添加工程”，或把多个 .tolb 一起拖进来。\n每一项单独选测试类型和时长，开始后从上到下逐个运行。同一个工程可以加多次，做不同的测试。", TextWrapping = TextWrapping.Wrap, LineHeight = 24, Margin = new Thickness(0, 18, 0, 0) });
+                    PanelQueue.Children.Add(new TextBlock { Text = "点“添加工程”，或把多个 .tolb、用例集（.suite.json）一起拖进来。\n每一项单独选测试类型和时长，开始后从上到下逐个运行。同一个工程可以加多次，做不同的测试。", TextWrapping = TextWrapping.Wrap, LineHeight = 24, Margin = new Thickness(0, 18, 0, 0) });
             }
             foreach (var clock in _queueClocks.Values) clock();
             BtnQueueStart.IsEnabled = _run == null && Pending().Any();
@@ -134,7 +134,8 @@ namespace VdeStress.Gui
             bool timed = !busy && QueueFiles.TryParseStart(TxtQueueStart.Text, from, out from);
             if (busy && _queue.WaitingUntilUtc.HasValue) from = _queue.WaitingUntilUtc.Value.ToLocalTime();
             else if (!timed) from = DateTime.Now;
-            string end = left <= 0 ? "" : $"最多约 {RunPlanAdvisor.Format((long)Math.Ceiling(left / 60) * 60)}，{Day(from.AddSeconds(left))} {from.AddSeconds(left):HH:mm} 前结束。";
+            bool open = pending.Any(t => t.Mode == "verify") || now?.Task.Mode == "verify";
+            string end = left <= 0 ? "" : $"{(open ? "结果比对以外的部分" : "")}最多约 {RunPlanAdvisor.Format((long)Math.Ceiling(left / 60) * 60)}，{Day(from.AddSeconds(left))} {from.AddSeconds(left):HH:mm} 前结束。";
 
             if (busy)
             {
@@ -203,7 +204,7 @@ namespace VdeStress.Gui
 
             if (done || running)
             {
-                Put(new TextBlock { Text = $"{RunModes.Name(shown.Mode)}　{(shown.Mode == "bisect" ? "每步 " : "")}{RunPlanAdvisor.Format(shown.DurationSeconds)}", Style = (Style)FindResource("Muted"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) }, 2);
+                Put(new TextBlock { Text = $"{RunModes.Name(shown.Mode)}　{shown.LengthText}", Style = (Style)FindResource("Muted"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) }, 2);
                 if (running)
                 {
                     Add("查看", "看实时曲线和日志", true, () => { _showLive = true; TabRun.IsChecked = true; ShowPage(); });
@@ -235,8 +236,21 @@ namespace VdeStress.Gui
 
         private FrameworkElement TaskChoices(RunTask t)
         {
-            var mode = new ComboBox { Width = 116, ItemsSource = RunModes.All.Select(RunModes.Name).ToList(), SelectedIndex = Array.IndexOf(RunModes.All, t.Mode) };
+            var modes = t.IsSuite ? new[] { "verify" } : RunModes.ForPlan;
+            var mode = new ComboBox { Width = 116, ItemsSource = modes.Select(RunModes.Name).ToList(), SelectedIndex = Array.IndexOf(modes, t.Mode) };
             System.Windows.Automation.AutomationProperties.SetName(mode, "测试类型");
+            mode.SelectionChanged += (s, e) =>
+            {
+                t.Mode = modes[mode.SelectedIndex];
+                if (t.Mode == "verify") Edit(() => { });
+                else SetTaskLength(t, _cfg.LengthFor(t.Mode));
+            };
+            if (t.Mode == "verify")
+                return new StackPanel
+                {
+                    Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
+                    Children = { mode, new TextBlock { Text = "跑完为止", Width = 136, Margin = new Thickness(6, 0, 4, 0), Style = (Style)FindResource("Muted"), VerticalAlignment = VerticalAlignment.Center, ToolTip = "和真值、已确认的基准比较，用例跑完就结束" } }
+                };
             var presets = Presets[t.Mode].ToList();
             var own = new RunLength(t.DurationSeconds, t.WarmupSeconds, t.WindowSeconds);
             if (!presets.Any(p => Same(p, own))) presets.Add(own);
@@ -247,11 +261,6 @@ namespace VdeStress.Gui
             length.SelectedIndex = presets.FindIndex(p => Same(p, own));
             length.ToolTip = LengthDetail(t.Mode, own);
 
-            mode.SelectionChanged += (s, e) =>
-            {
-                t.Mode = RunModes.All[mode.SelectedIndex];
-                SetTaskLength(t, _cfg.LengthFor(t.Mode));
-            };
             length.SelectionChanged += async (s, e) =>
             {
                 if (length.SelectedIndex < 0) return;
@@ -369,14 +378,16 @@ namespace VdeStress.Gui
             _plan.Tasks.Insert(to, t);
         });
 
+        private static bool IsPlanFile(string f) => f.EndsWith(".tolb", StringComparison.OrdinalIgnoreCase) || VerifySuite.IsSuite(f);
+
         private void AddToPlan(IEnumerable<string> files)
         {
             // New tasks take over the kind of test of the one above them: usually the same test is wanted for all.
-            var like = _plan.Tasks.LastOrDefault();
+            var like = _plan.Tasks.LastOrDefault(t => !t.IsSuite && t.Mode != "verify");
             string mode = like?.Mode ?? _cfg.Mode;
             var len = like != null ? new RunLength(like.DurationSeconds, like.WarmupSeconds, like.WindowSeconds) : _cfg.LengthFor(mode);
-            var tasks = files.Where(f => f.EndsWith(".tolb", StringComparison.OrdinalIgnoreCase)).OrderBy(f => f, StringComparer.CurrentCultureIgnoreCase)
-                .Select(f => new RunTask { Id = NewTaskId(), ProjectPath = f, Mode = mode, DurationSeconds = len.DurationSeconds, WarmupSeconds = len.WarmupSeconds, WindowSeconds = len.WindowSeconds }).ToList();
+            var tasks = files.Where(IsPlanFile).OrderBy(f => f, StringComparer.CurrentCultureIgnoreCase)
+                .Select(f => new RunTask { Id = NewTaskId(), ProjectPath = f, Mode = VerifySuite.IsSuite(f) ? "verify" : mode, DurationSeconds = len.DurationSeconds, WarmupSeconds = len.WarmupSeconds, WindowSeconds = len.WindowSeconds }).ToList();
             if (tasks.Count > 0) Edit(() => _plan.Tasks.AddRange(tasks));
         }
 
@@ -389,7 +400,7 @@ namespace VdeStress.Gui
 
         private void BtnQueueAdd_Click(object sender, RoutedEventArgs e)
         {
-            var dlg = new Microsoft.Win32.OpenFileDialog { Filter = "VDE 工程 (*.tolb)|*.tolb", Title = "选择一个或多个 VDE 工程", Multiselect = true };
+            var dlg = new Microsoft.Win32.OpenFileDialog { Filter = "VDE 工程和用例集 (*.tolb;*.suite.json)|*.tolb;*.suite.json", Title = "选择一个或多个工程或用例集", Multiselect = true };
             if (dlg.ShowDialog(this) == true) AddToPlan(dlg.FileNames);
         }
 

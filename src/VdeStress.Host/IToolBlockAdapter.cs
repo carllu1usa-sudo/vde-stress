@@ -43,6 +43,13 @@ namespace VdeStress.Host
         void ApplyDisabledTools(IEnumerable<string> disabledToolPaths);
         void EnablePerToolTimeline(ToolTimelineLedger ledger);
         ToolRunCapture ExecuteOnce(int seq, bool extractOutputs);
+        /// <summary>Also read images, geometry and lists. Slow, so only for comparing results.</summary>
+        bool ReadAllOutputs { get; set; }
+        /// <summary>Sets a free input terminal or a property, written as "tool path.name".</summary>
+        /// <exception cref="System.IO.InvalidDataException">There is no such input, or it does not take this.</exception>
+        void SetInput(string target, string value, bool isFile);
+        /// <summary>Puts back everything SetInput changed.</summary>
+        void ResetInputs();
         void ReleaseAllReferences();
     }
 }

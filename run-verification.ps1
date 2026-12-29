@@ -7,7 +7,7 @@ $runsDir = Join-Path $root "runs"
 New-Item -ItemType Directory -Force -Path $runsDir | Out-Null
 
 Write-Host "======================================================================"
-Write-Host "  阶段 1：运行 Mock SUT 确定性验收套件（SRS 8.1 全 7 项场景）"
+Write-Host "  阶段 1：运行 Mock SUT 确定性验收套件（SRS 8.1 7 项场景 + 结果比对）"
 Write-Host "======================================================================"
 & $exe verify-mock --out (Join-Path $runsDir "mock-verify")
 $mockRc = $LASTEXITCODE

@@ -110,7 +110,8 @@ namespace VdeStress.Gui
                 {
                     T(@"label\LabelCheck", "run", Presets["run"][3]), T(@"connector\ConnectorPins_v2", "run", Presets["run"][3]),
                     T(@"bearing\BearingSurface_v7", "run", Presets["run"][4]), T(@"bearing\BearingSurface_v7", "bisect", Presets["bisect"][3]),
-                    T(@"weld\WeldSeam_LongProjectName_Station04_2026", "reload-cycle", Presets["reload-cycle"][1]), T(@"weld\WeldSeam_v3", "diagnose", new RunLength(2700, 300, 120))
+                    T(@"weld\WeldSeam_LongProjectName_Station04_2026", "reload-cycle", Presets["reload-cycle"][1]), T(@"weld\WeldSeam_v3", "diagnose", new RunLength(2700, 300, 120)),
+                    new RunTask { Id = "suite", ProjectPath = @"D:\projects\定位与测量.suite.json", Mode = "verify" }
                 }
             };
             _queue = new QueueState { EndReason = "未开始" };
@@ -155,6 +156,7 @@ namespace VdeStress.Gui
             var diag = SampleSummary(VerdictStatus.Info);
             diag.Mode = "diagnose"; diag.OverallHeadline = "找到了内存增长的来源"; diag.TrendEvaluated = false; diag.TotalRuns = 1120; diag.ActualDurationSeconds = 1800; diag.GeneratedUtc = "2026-01-14T08:41:00Z";
             Put("20260114_161033_diagnose_BearingSurface_v6", diag);
+            Put("20260113_090210_verify_定位与测量", new AnalysisSummary { Mode = "verify", OverallStatus = VerdictStatus.NotEvaluated, OverallHeadline = "2 个没有结论，14 个正确", TotalRuns = 480, AwaitingApproval = 2 });
             var ok = SampleSummary(VerdictStatus.Green);
             ok.OverallHeadline = "全部通过"; ok.HacSlopeMiBPerHour = -0.08; ok.GeneratedUtc = "2026-01-12T23:10:00Z";
             Put("20260113_020955_formal_LabelCheck", ok);

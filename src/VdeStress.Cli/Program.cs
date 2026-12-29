@@ -97,6 +97,10 @@ namespace VdeStress.Cli
                         return CmdCalibrate(opts);
                     case "queue":
                         return CmdQueue(opts);
+                    case "verify":
+                        return CmdVerify(opts);
+                    case "approve":
+                        return CmdApprove(opts);
                     case "verify-mock":
                         return CmdVerifyMock(opts);
                     default:
@@ -312,6 +316,8 @@ namespace VdeStress.Cli
                 return ExitCodes.PreflightError;
             }
 
+            if (File.Exists(VerifyFiles.Run(runDir))) return VerifyRunner.Reanalyze(runDir);
+
             double? tol = opts.TryGetValue("tolerance", out var ts) && double.TryParse(ts, NumberStyles.Float, CultureInfo.InvariantCulture, out double tv) ? tv : (double?)null;
             double? slow = opts.TryGetValue("slow-ms", out var ss) && double.TryParse(ss, NumberStyles.Float, CultureInfo.InvariantCulture, out double sv) ? sv : (double?)null;
             int? warm = opts.TryGetValue("warmup-s", out var ws) && int.TryParse(ws, out int wv) ? wv : (int?)null;
@@ -418,6 +424,11 @@ namespace VdeStress.Cli
                 Console.Error.WriteLine("用法: vde-stress compare --base <dirA> --target <dirB>");
                 return ExitCodes.PreflightError;
             }
+            if (File.Exists(VerifyFiles.Run(dirA)) || File.Exists(VerifyFiles.Run(dirB)))
+            {
+                Console.Error.WriteLine("compare 只比较压测的内存和耗时。结果比对请用 verify，在新版本上和同一份基准比较。");
+                return ExitCodes.PreflightError;
+            }
             var (sumA, _, _) = OfflineAnalyzer.AnalyzeRunDirectory(dirA);
             var (sumB, _, _) = OfflineAnalyzer.AnalyzeRunDirectory(dirB);
             Console.WriteLine("=== 跨次压测对比 ===");
@@ -511,10 +522,32 @@ namespace VdeStress.Cli
             finally { Win32Native.SetThreadExecutionState(Win32Native.EXECUTION_STATE.ES_CONTINUOUS); }
         }
 
+        private static int CmdVerify(Dictionary<string, string> opts)
+        {
+            var cfg = LoadOrBuildConfig(opts, "verify");
+            string what = opts.TryGetValue("suite", out var s) ? s : cfg.TargetKind == "mock" ? VerifyCase.MockProject : cfg.ProjectPath;
+            if (string.IsNullOrWhiteSpace(what) || what == "true")
+            {
+                Console.Error.WriteLine("[PREFLIGHT_ERROR] 用 --suite 指定用例集（*.suite.json），或用 --project 指定一个 .tolb 工程。");
+                return ExitCodes.PreflightError;
+            }
+            return VerifyRunner.Execute(what, cfg);
+        }
+
+        private static int CmdApprove(Dictionary<string, string> opts)
+        {
+            if (!opts.TryGetValue("run-dir", out string runDir))
+            {
+                Console.Error.WriteLine("用 --run-dir 指定一次结果比对的文件夹。");
+                return ExitCodes.PreflightError;
+            }
+            return VerifyRunner.Approve(runDir, opts.TryGetValue("case", out var c) ? c : "", opts.TryGetValue("by", out var by) ? by : Environment.UserName);
+        }
+
         private static int CmdVerifyMock(Dictionary<string, string> opts)
         {
             string outDir = opts.TryGetValue("out", out string o) ? o : Path.Combine(Directory.GetCurrentDirectory(), "mock-verification-runs");
-            return MockVerificationSuite.RunAll(outDir);
+            return MockVerificationSuite.RunAll(outDir, opts.TryGetValue("case", out string only) ? only : "");
         }
 
         private static void PrintUsage()
@@ -528,6 +561,8 @@ namespace VdeStress.Cli
   vde-stress bisect      --project <tolb> [--strategy auto|timeline|bisect] [--step-seconds 300] [--from-run <dir>]
   vde-stress reload-cycle --project <tolb> [--duration 1800] [--cycles <次数>] [--runs-per-cycle 3]
                          [--allowed-residue <MiB/次，默认 0.5>]   反复加载和关闭工程，看每次留下多少内存
+  vde-stress verify      --suite <*.suite.json> | --project <tolb>   把结果和真值、已确认的基准比较
+  vde-stress approve     --run-dir <dir> [--case <名称>] [--by <姓名>]   核对报告后，把这次的输出确认为基准
   vde-stress queue       --plan <json> [--start-at 22:30] [--restart]   按计划逐个测试多个工程，已完成的不重复
   vde-stress queue       --plan <json> --stop now|after-current|skip
   vde-stress status      --run-dir <dir>
@@ -535,7 +570,7 @@ namespace VdeStress.Cli
   vde-stress analyze     --run-dir <dir> [--tolerance <float>] [--slow-ms <ms>] [--warmup-s <s>] [--window-s <s>]
   vde-stress compare     --base <dirA> --target <dirB>
   vde-stress calibrate   --runs <dir>   同一个好工程压测多次后，看本机波动有多大、允许值该设多少
-  vde-stress verify-mock [--out <dir>]
+  vde-stress verify-mock [--out <dir>] [--case <序号>]
 
 退出码: 0=PASS（时间太短时可能未评价泄漏，见报告；加 --fail-on-warn 则返回 2）, 1=WARN（含证据不足）, 2=FAIL, 3=PREFLIGHT_ERROR, 4=USER_ABORTED, 5=WATCHDOG_KILLED, 10=DIAG_COMPLETED, 11=DIAG_PARTIAL");
         }
