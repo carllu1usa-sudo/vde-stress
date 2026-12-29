@@ -1,0 +1,10 @@
+{
+  "Tasks": [
+    { "ProjectPath": "D:\\Projects\\A.tolb", "Label": "A-standard", "Mode": "run", "DurationSeconds": 18000, "WarmupSeconds": 1200, "WindowSeconds": 300 },
+    { "ProjectPath": "D:\\Projects\\B.tolb", "Label": "B-diagnose", "Mode": "diagnose", "DurationSeconds": 2400, "WarmupSeconds": 300, "WindowSeconds": 60 },
+    { "ProjectPath": "D:\\Projects\\B.tolb", "Label": "B-tools", "Mode": "bisect", "DurationSeconds": 300, "WarmupSeconds": 60, "WindowSeconds": 30 },
+    { "ProjectPath": "D:\\Projects\\C.tolb", "Label": "C-reload", "Mode": "reload-cycle", "DurationSeconds": 1800, "WarmupSeconds": 0, "WindowSeconds": 30 }
+  ],
+  "Options": { "VdeRoot": "", "OutputRoot": "..\\runs", "SampleMs": 1000, "AllowedGrowthMiBPerHour": 1.0 },
+  "StopOnFailure": false
+}

@@ -22,13 +22,8 @@ namespace VdeStress.Gui
     /// <summary>Navigation, set-up page and settings. The live run is in MainWindow.Run.cs, the history in MainWindow.History.cs.</summary>
     public partial class MainWindow : FluentWindow
     {
-        private static readonly Dictionary<string, RunLength[]> Presets = new Dictionary<string, RunLength[]>
-        {
-            ["run"] = new[] { new RunLength(60, 10, 10), new RunLength(600, 120, 60), new RunLength(1800, 180, 120), new RunLength(3600, 600, 180), new RunLength(18000, 1200, 300), new RunLength(28800, 1200, 300) },
-            ["diagnose"] = new[] { new RunLength(600, 120, 60), new RunLength(1800, 300, 120), new RunLength(3600, 600, 180) },
-            ["bisect"] = new[] { new RunLength(60, 15, 15), new RunLength(120, 30, 20), new RunLength(180, 45, 30), new RunLength(300, 60, 30), new RunLength(600, 120, 60) },
-            ["reload-cycle"] = new[] { new RunLength(600, 0, 30), new RunLength(1800, 0, 30), new RunLength(3600, 0, 30), new RunLength(14400, 0, 30) }
-        };
+        private static readonly Dictionary<string, RunLength[]> Presets =
+            RunModes.All.ToDictionary(m => m, m => RunPlanAdvisor.FixedDurations(m).Select(d => RunLength.For(m, d)).ToArray());
 
         private readonly GuiSettings _cfg;
         private readonly bool _preview = !string.IsNullOrEmpty(App.CapturePreviewDir);
@@ -140,21 +135,20 @@ namespace VdeStress.Gui
 
             TxtLengthTitle.Text = mode == "bisect" ? "每一步跑多久" : "跑多久";
             PanelLengths.Children.Clear();
-            var presets = Presets[mode].ToList();
-            if (!presets.Any(p => Same(p, len))) presets.Add(len);
-            foreach (var p in presets)
+            RadioButton Choice(string text, RunLength p, bool on)
             {
-                bool custom = !Presets[mode].Any(x => Same(x, p));
-                var rb = new RadioButton
-                {
-                    Style = (Style)FindResource("ChoiceStyle"),
-                    Content = RunPlanAdvisor.Format(p.DurationSeconds) + (custom ? "（自定义）" : ""),
-                    IsChecked = Same(p, len),
-                    ToolTip = mode == "reload-cycle" ? null : $"预热 {RunPlanAdvisor.Format(p.WarmupSeconds)}，每 {RunPlanAdvisor.Format(p.WindowSeconds)} 取一次内存最低点"
-                };
-                rb.Checked += (s, e) => SetLength(p);
+                var rb = new RadioButton { Style = (Style)FindResource("ChoiceStyle"), Content = text, IsChecked = on, ToolTip = LengthDetail(mode, p) };
                 PanelLengths.Children.Add(rb);
+                return rb;
             }
+            foreach (var p in Presets[mode]) Choice(RunPlanAdvisor.Format(p.DurationSeconds), p, Same(p, len)).Checked += (s, e) => SetLength(p);
+            bool custom = !Presets[mode].Any(p => Same(p, len));
+            // Click, not Checked: a custom length that is already selected can be opened again and changed.
+            Choice(custom ? "自定义：" + RunPlanAdvisor.Format(len.DurationSeconds) : "自定义…", custom ? len : null, custom).Click += async (s, e) =>
+            {
+                if (await AskLengthAsync(mode, len, "自定义时长") is RunLength own) SetLength(own);
+                else RefreshSetup();
+            };
 
             var plan = RunPlanAdvisor.Describe(mode, len.DurationSeconds, len.WarmupSeconds, len.WindowSeconds);
             TxtCan.Text = plan.CanAnswer;
@@ -179,6 +173,9 @@ namespace VdeStress.Gui
             BtnToQueue.IsEnabled = ProjectReady;
             TxtStartHint.Text = _queue.Active ? "计划正在运行，可以把这一项加进去排队。" : _run != null ? "有测试正在运行。" : !ProjectReady ? "先选择工程。" : $"结果保存到 {_cfg.OutputRoot}";
         }
+
+        private static string LengthDetail(string mode, RunLength p) =>
+            p == null || mode == "reload-cycle" ? null : $"预热 {RunPlanAdvisor.Format(p.WarmupSeconds)}，每 {RunPlanAdvisor.Format(p.WindowSeconds)} 取一次内存最低点";
 
         private static bool Same(RunLength a, RunLength b) =>
             a.DurationSeconds == b.DurationSeconds && a.WarmupSeconds == b.WarmupSeconds && a.WindowSeconds == b.WindowSeconds;
@@ -267,7 +264,7 @@ namespace VdeStress.Gui
         private void BuildSettingsPage()
         {
             Section("时间");
-            Row("总时长", "工具定位时是每一步的时长。跟随“测试”页当前选中的目的。", Number(() => Length.DurationSeconds, v => Length.DurationSeconds = (int)v, 5, 172800, "秒"));
+            Row("总时长", "工具定位时是每一步的时长。跟随“测试”页当前选中的目的。", Number(() => Length.DurationSeconds, v => Length.DurationSeconds = (int)v, RunPlanAdvisor.MinDurationSeconds, RunPlanAdvisor.MaxDurationSeconds, "秒"));
             Row("预热", "预热期的数据不计入内存趋势。", Number(() => Length.WarmupSeconds, v => Length.WarmupSeconds = (int)v, 1, 7200, "秒"));
             Row("内存窗口", "每个窗口取一次最低点。应比垃圾回收的间隔长。", Number(() => Length.WindowSeconds, v => Length.WindowSeconds = (int)v, 2, 3600, "秒"));
             Row("采样间隔", "", Number(() => _cfg.SampleMs, v => _cfg.SampleMs = (int)v, 200, 10000, "毫秒"));

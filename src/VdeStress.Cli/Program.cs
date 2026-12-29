@@ -93,6 +93,8 @@ namespace VdeStress.Cli
                         return CmdAnalyze(opts);
                     case "compare":
                         return CmdCompare(opts);
+                    case "calibrate":
+                        return CmdCalibrate(opts);
                     case "queue":
                         return CmdQueue(opts);
                     case "verify-mock":
@@ -428,6 +430,29 @@ namespace VdeStress.Cli
             return 0;
         }
 
+        private static int CmdCalibrate(Dictionary<string, string> opts)
+        {
+            if (!opts.TryGetValue("runs", out string root) || !Directory.Exists(root))
+            {
+                Console.Error.WriteLine("请用 --runs 指定存放多次标准压测结果的目录。");
+                return ExitCodes.PreflightError;
+            }
+            bool any = false;
+            foreach (var (project, runs, skipped) in NoiseCalibration.Collect(root))
+            {
+                string note = skipped > 0 ? $"（另有 {skipped} 次太短或没有内存数据，未计入）" : "";
+                if (runs.Count < NoiseCalibration.MinRuns)
+                {
+                    Console.WriteLine($"{project}：可用的标准压测只有 {runs.Count} 次{note}，至少需要 {NoiseCalibration.MinRuns} 次");
+                    continue;
+                }
+                any = true;
+                Console.WriteLine(NoiseCalibration.From(project, runs).Describe() + (note.Length > 0 ? "\n  " + note : ""));
+            }
+            if (!any) Console.WriteLine("没有可以标定的数据。用 queue 把同一个没有泄漏的工程连续压测 5 次以上，再运行本命令。");
+            return any ? ExitCodes.Pass : ExitCodes.Warn;
+        }
+
         private static int CmdQueue(Dictionary<string, string> opts)
         {
             if (!opts.TryGetValue("plan", out string plan) || !File.Exists(plan))
@@ -509,6 +534,7 @@ namespace VdeStress.Cli
   vde-stress stop        --run-dir <dir> [--force]
   vde-stress analyze     --run-dir <dir> [--tolerance <float>] [--slow-ms <ms>] [--warmup-s <s>] [--window-s <s>]
   vde-stress compare     --base <dirA> --target <dirB>
+  vde-stress calibrate   --runs <dir>   同一个好工程压测多次后，看本机波动有多大、允许值该设多少
   vde-stress verify-mock [--out <dir>]
 
 退出码: 0=PASS（时间太短时可能未评价泄漏，见报告；加 --fail-on-warn 则返回 2）, 1=WARN（含证据不足）, 2=FAIL, 3=PREFLIGHT_ERROR, 4=USER_ABORTED, 5=WATCHDOG_KILLED, 10=DIAG_COMPLETED, 11=DIAG_PARTIAL");

@@ -166,7 +166,7 @@
 
         <!-- ============ 计划 ============ -->
         <DockPanel x:Name="PageQueue" Grid.Row="2" Visibility="Collapsed" MaxWidth="1000" Margin="32,22,32,0">
-            <DockPanel DockPanel.Dock="Top">
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,14,0">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                     <ui:Button x:Name="BtnQueueLast" Content="跑完当前这项后停" Margin="0,0,8,0" Click="BtnQueueLast_Click" />
                     <ui:Button x:Name="BtnQueueStop" Content="停止计划" Click="BtnQueueStop_Click" ToolTip="当前任务保存已有数据后停止。下次开始时会重跑它" />

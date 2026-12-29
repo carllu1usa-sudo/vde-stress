@@ -196,7 +196,7 @@ namespace VdeStress.Cli
             else if (r.State == QueueTaskState.Finished)
             {
                 r.Status = VerdictStatus.Red;
-                r.Headline = problems.Count > 0 ? string.Join("；", problems.Distinct())
+                r.Headline = problems.Count > 0 ? string.Join("；", problems.Distinct().Select(p => p.TrimEnd('。')))
                     : r.ExitCode == ExitCodes.PreflightError ? "工程没有通过检查，没有开始压测" : "运行意外中断，没有生成报告";
             }
             if (r.State == QueueTaskState.Skipped) r.Headline = "被跳过" + (s != null ? "，已有数据的结论：" + r.Headline : "");

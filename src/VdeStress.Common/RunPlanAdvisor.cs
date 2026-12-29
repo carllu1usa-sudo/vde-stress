@@ -13,6 +13,27 @@ namespace VdeStress.Common
 
     public static class RunPlanAdvisor
     {
+        public const int MinDurationSeconds = 5, MaxDurationSeconds = 7 * 86400;
+
+        // Duration, warm-up, memory window.
+        private static int[][] Steps(string mode) =>
+            mode == "diagnose" ? new[] { new[] { 600, 120, 60 }, new[] { 1800, 300, 120 }, new[] { 3600, 600, 180 } }
+            : mode == "bisect" ? new[] { new[] { 60, 15, 15 }, new[] { 120, 30, 20 }, new[] { 180, 45, 30 }, new[] { 300, 60, 30 }, new[] { 600, 120, 60 } }
+            : mode == "reload-cycle" ? new[] { new[] { 600, 0, 30 }, new[] { 1800, 0, 30 }, new[] { 3600, 0, 30 }, new[] { 14400, 0, 30 } }
+            : new[] { new[] { 60, 10, 10 }, new[] { 600, 120, 60 }, new[] { 1800, 180, 120 }, new[] { 3600, 600, 180 }, new[] { 18000, 1200, 300 }, new[] { 28800, 1200, 300 } };
+
+        /// <summary>The durations offered as fixed choices.</summary>
+        public static int[] FixedDurations(string mode) => Array.ConvertAll(Steps(mode), s => s[0]);
+
+        /// <summary>Warm-up and memory window for any duration: those of the longest fixed choice that is not longer.</summary>
+        public static void Suggest(string mode, int durationS, out int warmupS, out int windowS)
+        {
+            var steps = Steps(mode);
+            var fit = Array.FindLast(steps, s => s[0] <= durationS);
+            warmupS = fit != null ? fit[1] : steps[0][1] == 0 ? 0 : Math.Max(1, durationS / 6);
+            windowS = fit != null ? fit[2] : Math.Max(2, Math.Min(steps[0][2], durationS / 6));
+        }
+
         /// <summary>
         /// Formal runs: time between the aligning garbage collection at the end of warm-up and the start of the measurement,
         /// so that caches emptied by the collection fill up again unmeasured.

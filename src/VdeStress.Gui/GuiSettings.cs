@@ -18,6 +18,13 @@ namespace VdeStress.Gui
             WarmupSeconds = warmup;
             WindowSeconds = window;
         }
+
+        /// <summary>A duration with the warm-up and memory window that go with it.</summary>
+        public static RunLength For(string mode, int duration)
+        {
+            RunPlanAdvisor.Suggest(mode, duration, out int warmup, out int window);
+            return new RunLength(duration, warmup, window);
+        }
     }
 
     /// <summary>Everything the user set up. Survives a restart and a relaunch as administrator.</summary>

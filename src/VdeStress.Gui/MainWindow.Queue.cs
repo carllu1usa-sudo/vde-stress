@@ -142,7 +142,7 @@ namespace VdeStress.Gui
             if (pending.Count == 0) return "全部跑完了。可以继续添加，或在某一项上点“重跑”。";
             if (TxtQueueStart.Text.Trim().Length > 0 && !timed) return "开始时间看不懂，请写成 22:30 这样。";
             string note = _run != null ? "有测试正在运行，等它结束后才能开始计划。" : _queue.EndReason == "有任务失败，已停止" ? "上次有任务失败，计划停在这里。" : "";
-            return $"{note}{pending.Count} 项待运行，{end}{(timed ? $"{Day(from)} {from:HH:mm} 开始。" : "")}";
+            return $"{note}{pending.Count} 项待运行，{(timed ? $"{Day(from)} {from:HH:mm} 开始，" : "")}{end}";
         }
 
         private static string Day(DateTime d)
@@ -242,7 +242,7 @@ namespace VdeStress.Gui
             foreach (var p in presets) length.Items.Add((t.Mode == "bisect" ? "每步 " : "") + RunPlanAdvisor.Format(p.DurationSeconds));
             length.Items.Add("自定义…");
             length.SelectedIndex = presets.FindIndex(p => Same(p, own));
-            length.ToolTip = t.Mode == "reload-cycle" ? null : $"预热 {RunPlanAdvisor.Format(t.WarmupSeconds)}，每 {RunPlanAdvisor.Format(t.WindowSeconds)} 取一次内存最低点";
+            length.ToolTip = LengthDetail(t.Mode, own);
 
             mode.SelectionChanged += (s, e) =>
             {
@@ -253,7 +253,7 @@ namespace VdeStress.Gui
             {
                 if (length.SelectedIndex < 0) return;
                 if (length.SelectedIndex < presets.Count) SetTaskLength(t, presets[length.SelectedIndex]);
-                else if (await AskLengthAsync(t) is RunLength custom) SetTaskLength(t, custom);
+                else if (await AskLengthAsync(t.Mode, own, t.Name + " 的时长") is RunLength custom) SetTaskLength(t, custom);
                 else Edit(() => { });
             };
             return new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Children = { mode, length } };
@@ -267,27 +267,84 @@ namespace VdeStress.Gui
             Edit(() => { });
         }
 
-        private async Task<RunLength> AskLengthAsync(RunTask t)
+        /// <summary>Asks for any duration. Warm-up and window follow it unless the user sets them. Null when cancelled.</summary>
+        private async Task<RunLength> AskLengthAsync(string mode, RunLength current, string title)
         {
-            var len = new RunLength(t.DurationSeconds, t.WarmupSeconds, t.WindowSeconds);
-            var panel = new StackPanel();
-            void Field(string label, Func<int> get, Action<int> set, int min, int max)
+            var units = new[] { 1, 60, 3600 };
+            int unit = current.DurationSeconds % 1800 == 0 ? 2 : current.DurationSeconds % 60 == 0 ? 1 : 0;
+
+            FrameworkElement Line(string label, params UIElement[] rest)
             {
-                var box = new NumberBox { Width = 150, Minimum = min, Maximum = max, MaxDecimalPlaces = 0, Value = get(), SmallChange = 10, ClearButtonEnabled = false };
+                var line = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
+                line.Children.Add(new TextBlock { Text = label, Width = 90, VerticalAlignment = VerticalAlignment.Center });
+                foreach (var x in rest) line.Children.Add(x);
+                return line;
+            }
+            NumberBox Box(string label, double value, int decimals)
+            {
+                var box = new NumberBox { Width = 130, Minimum = 0, MaxDecimalPlaces = decimals, Value = value, SmallChange = 1, ClearButtonEnabled = false };
                 System.Windows.Automation.AutomationProperties.SetName(box, label);
-                box.ValueChanged += (s, e) => { if (box.Value.HasValue) set((int)Math.Max(min, Math.Min(max, box.Value.Value))); };
-                panel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10), Children = { new TextBlock { Text = label, Width = 130, VerticalAlignment = VerticalAlignment.Center }, box, new TextBlock { Text = "秒", Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center } } });
+                return box;
             }
-            Field(t.Mode == "bisect" ? "每一步时长" : "总时长", () => len.DurationSeconds, v => len.DurationSeconds = v, 5, 172800);
-            if (t.Mode != "reload-cycle")
+            // The text, not Value: Value lags behind until the box loses the focus.
+            double Read(NumberBox box) => double.TryParse(box.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out double v) ? v : double.NaN;
+
+            string name = mode == "bisect" ? "每一步" : "总时长";
+            var duration = Box(name, current.DurationSeconds / (double)units[unit], 2);
+            var unitBox = new ComboBox { Width = 90, Margin = new Thickness(8, 0, 0, 0), ItemsSource = new[] { "秒", "分钟", "小时" }, SelectedIndex = unit };
+            System.Windows.Automation.AutomationProperties.SetName(unitBox, "单位");
+            var warmup = Box("预热", current.WarmupSeconds, 0);
+            var window = Box("内存窗口", current.WindowSeconds, 0);
+            TextBlock Seconds() => new TextBlock { Text = "秒", Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            var manual = new StackPanel { Margin = new Thickness(0, 10, 0, 0), Children = { Line("预热", warmup, Seconds()), Line("内存窗口", window, Seconds()) } };
+            var auto = new CheckBox { Content = "预热和内存窗口按时长自动设置", IsChecked = Same(current, RunLength.For(mode, current.DurationSeconds)), Margin = new Thickness(-11, 2, 0, 0) };
+            var note = new TextBlock { TextWrapping = TextWrapping.Wrap, MinHeight = 22 };
+
+            var panel = new StackPanel { Width = 360, Children = { Line(name, duration, unitBox) } };
+            if (mode != "reload-cycle") { panel.Children.Add(auto); panel.Children.Add(manual); }
+            panel.Children.Add(note);
+            var dialog = new Wpf.Ui.Controls.MessageBox { Title = title, Content = panel, PrimaryButtonText = "确定", CloseButtonText = "取消", Owner = this };
+
+            RunLength result = null;
+            bool filling = false;
+            void Update()
             {
-                Field("预热", () => len.WarmupSeconds, v => len.WarmupSeconds = v, 1, 7200);
-                Field("内存窗口", () => len.WindowSeconds, v => len.WindowSeconds = v, 2, 3600);
+                if (filling) return;
+                double s = Read(duration) * units[Math.Max(0, unitBox.SelectedIndex)];
+                string problem = "";
+                result = null;
+                if (!(s >= RunPlanAdvisor.MinDurationSeconds && s <= RunPlanAdvisor.MaxDurationSeconds))
+                    problem = $"时长要在 {RunPlanAdvisor.Format(RunPlanAdvisor.MinDurationSeconds)}到 {RunPlanAdvisor.Format(RunPlanAdvisor.MaxDurationSeconds)}之间。";
+                else
+                {
+                    int total = (int)Math.Round(s);
+                    var len = RunLength.For(mode, total);
+                    if (mode != "reload-cycle" && auto.IsChecked != true)
+                    {
+                        double w = Read(warmup), n = Read(window);
+                        if (!(w >= 1 && w < total)) problem = "预热至少 1 秒，并且要比总时长短。";
+                        else if (!(n >= 2 && n <= total - w)) problem = "内存窗口至少 2 秒，并且不能超过预热后剩下的时间。";
+                        else len = new RunLength(total, (int)Math.Round(w), (int)Math.Round(n));
+                    }
+                    else
+                    {
+                        filling = true;
+                        warmup.Value = len.WarmupSeconds;
+                        window.Value = len.WindowSeconds;
+                        filling = false;
+                    }
+                    if (problem.Length == 0) result = len;
+                }
+                manual.IsEnabled = auto.IsChecked != true;
+                note.Text = problem.Length > 0 ? problem : $"共 {RunPlanAdvisor.Format(result.DurationSeconds)}。";
+                note.SetResourceReference(TextBlock.ForegroundProperty, problem.Length > 0 ? "StBad" : "TextFillColorSecondaryBrush");
+                dialog.IsPrimaryButtonEnabled = result != null;
             }
-            var box2 = new Wpf.Ui.Controls.MessageBox { Title = t.Name + " 的时长", Content = panel, PrimaryButtonText = "确定", CloseButtonText = "取消", Owner = this };
-            if (await box2.ShowDialogAsync() != Wpf.Ui.Controls.MessageBoxResult.Primary) return null;
-            if (len.WarmupSeconds >= len.DurationSeconds) len.WarmupSeconds = Math.Max(1, len.DurationSeconds / 4);
-            return len;
+            foreach (var box in new[] { duration, warmup, window }) box.TextChanged += (s, e) => Update();
+            unitBox.SelectionChanged += (s, e) => Update();
+            auto.Click += (s, e) => Update();
+            Update();
+            return await dialog.ShowDialogAsync() == Wpf.Ui.Controls.MessageBoxResult.Primary ? result : null;
         }
 
         // ---------------------------------------------------------------- editing

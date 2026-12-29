@@ -10,7 +10,7 @@
   "BisectStepSeconds": 300,
   "BisectWarmupSeconds": 60,
   "BisectMaxSteps": 24,
-  "BisectLeakRateThresholdBytesPerRun": 4096.0,
+  "BisectLeakRateThresholdBytesPerRun": 1024.0,
   "UseEtwNativeTracking": true,
   "AllowSideEffects": false,
   "WorkerStackSizeMB": 64
