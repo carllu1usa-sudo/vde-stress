@@ -392,7 +392,7 @@ namespace VdeStress.Analyzer
                 {
                     L($"<details><summary>排查过程，共 {bis.Steps.Count} 步</summary><p class=muted>工具按依赖顺序逐批加入。加入哪一批之后每轮增长变多，来源就在那一批里。</p><div class=scroll><table><thead><tr><th class=n>步<th>测试内容<th class=n>启用工具<th class=n>连带上游<th class=n>每轮增长<th>结果</thead><tbody>");
                     foreach (var st in bis.Steps)
-                        L($"<tr><td class=n>{st.StepIndex}<td>{H(st.Label)}<td class=n>{st.EnabledTargetTools.Count}<td class=n>{st.PreservedUpstreamTools.Count}<td class=n>{F(st.NetGrowthBytesPerRun / 1024.0)} KiB<td>{(!st.ExecutionValid ? "无效：" + H(st.InvalidReason) : st.ExceedsThreshold ? "在增长" : "没有增长")}");
+                        L($"<tr><td class=n>{st.StepIndex}<td>{H(st.Label)}<td class=n>{st.EnabledTargetTools.Count}<td class=n>{st.PreservedUpstreamTools.Count}<td class=n>{F(st.NetGrowthBytesPerRun / 1024.0)}{(st.StandardErrorBytesPerRun > 0 ? " ± " + F(2 * st.StandardErrorBytesPerRun / 1024.0) : "")} KiB<td>{(!st.ExecutionValid ? "无效：" + H(st.InvalidReason) : st.ExceedsThreshold ? "在增长" : "没有增长")}");
                     L("</tbody></table></div></details>");
                 }
             }
@@ -444,7 +444,7 @@ namespace VdeStress.Analyzer
                             ? $"<details><summary>调用栈，{n.CallStack.Count} 层</summary><ol class=chain>{string.Concat(n.CallStack.Select(c => $"<li>{H(c)}"))}</ol></details>"
                             : string.IsNullOrEmpty(n.TopFrame) ? "" : $"<div class='muted small'>{H(n.TopFrame)}</div>";
                         string firm = string.IsNullOrEmpty(n.CompanyName) ? "" : $" <span class='muted small'>{H(n.CompanyName)}</span>";
-                        L($"<tr><td class=brk><span class=mono>{H(n.ModuleName)}</span>{firm}{stack}<td>{H(n.AllocatorKind)}<td class=n>{SignedMib(n.NetBytes / MiB)}{Bar(n.NetBytes, max)}<td class=n>{n.OutstandingBlocks:N0}<div class='muted small'>每块约 {Kib(n.TypicalBlockSizeBytes)}</div><td>{H(n.PatternLabel)}");
+                        L($"<tr><td class=brk><span class=mono>{H(n.ModuleName)}</span>{firm}{stack}<td>{H(n.AllocatorKind)}<td class=n>{SignedMib(n.NetBytes / MiB)}{Bar(n.NetBytes, max)}<td class=n>{n.OutstandingBlocks:N0}<div class='muted small'>每块约 {Kib(n.TypicalBlockSizeBytes)}</div><td>{H(n.PatternLabel)}{(n.RunsWithResiduePct is double pct ? $"<div class='muted small'>{F(pct, 0)}% 的轮次有残留，平均每轮 {Kib(n.BytesPerRun ?? 0)}</div>" : "")}");
                     }
                     L("</tbody></table></div>");
                 }

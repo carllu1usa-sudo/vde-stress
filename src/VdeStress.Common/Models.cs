@@ -128,7 +128,9 @@ namespace VdeStress.Common
         public int BisectWarmupSeconds { get; set; } = 60;
         public int BisectWarmupIterations { get; set; } = 0;
         public int BisectMaxSteps { get; set; } = 24;
-        public double BisectLeakRateThresholdBytesPerRun { get; set; } = 4096.0;
+        public double BisectLeakRateThresholdBytesPerRun { get; set; } = 1024.0;
+        /// <summary>Set by the tool search: measure memory many times during a trial instead of only at both ends.</summary>
+        public bool GrowthProbes { get; set; }
         public List<string> DisabledToolPaths { get; set; } = new List<string>();
 
         // Reload cycles: load, run, close, collect, measure, again and again
@@ -453,7 +455,10 @@ namespace VdeStress.Common
         public long NetBytes { get; set; }
         public long OutstandingBlocks { get; set; }
         public long TypicalBlockSizeBytes { get; set; }
-        public string PatternLabel { get; set; } = ""; // 线性持续未释放（疑似泄漏） | 阶梯高水位增长 | 堆碎片化
+        /// <summary>null when the trace could not be matched to the runs.</summary>
+        public double? RunsWithResiduePct { get; set; }
+        public double? BytesPerRun { get; set; }
+        public string PatternLabel { get; set; } = "";
     }
 
     public class NativeAllocTopReport
@@ -517,6 +522,8 @@ namespace VdeStress.Common
         public bool ExecutionValid { get; set; }
         public string InvalidReason { get; set; } = "";
         public double NetGrowthBytesPerRun { get; set; }
+        /// <summary>One standard error of the growth; 0 = not known, only both ends were measured.</summary>
+        public double StandardErrorBytesPerRun { get; set; }
         public double HeapBytesPerRun { get; set; }
         public double VirtualAllocBytesPerRun { get; set; }
         public double ManagedBytesPerRun { get; set; }
@@ -544,6 +551,8 @@ namespace VdeStress.Common
         public string StrategyUsed { get; set; } = "";
         public double BaselineRateBytesPerRun { get; set; }
         public double ThresholdBytesPerRun { get; set; }
+        /// <summary>Growth of a single tool that these trials could have told from noise. 0 = not known.</summary>
+        public double ResolutionBytesPerRun { get; set; }
         public List<string> SuspectedTools { get; set; } = new List<string>();
         public bool FrameworkLevelLeakDetected { get; set; }
         public bool CounterProofVerified { get; set; }

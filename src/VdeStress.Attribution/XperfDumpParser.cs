@@ -370,6 +370,36 @@ namespace VdeStress.Attribution
                 ? ulong.TryParse(s.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out v)
                 : ulong.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out v);
 
+        // ---- runs ----
+
+        private List<long> _runStartsUs;
+
+        /// <summary>
+        /// In which runs were these surviving blocks allocated? A leak leaves something behind run after run. A cache that
+        /// replaces its content has survivors from the last runs only, and one that fills up has them from a few runs.
+        /// </summary>
+        public RunRecurrence Recurrence(IEnumerable<Block> survivors)
+        {
+            var r = new RunRecurrence();
+            if (!_exact || _ctx.RunStartQpc == null) return r;
+            if (_runStartsUs == null)
+                _runStartsUs = _ctx.RunStartQpc.Select(q => ToTraceUs(q).Value).Where(t => t >= WarmupUs && t <= EndUs).ToList();
+            r.MeasuredRuns = _runStartsUs.Count;
+            if (r.MeasuredRuns < RunRecurrence.MinRuns) return r;
+
+            var hit = new HashSet<int>();
+            foreach (var b in survivors)
+            {
+                int i = _runStartsUs.BinarySearch(b.TimeUs);
+                if (i < 0) i = ~i - 1;
+                if (i >= 0) hit.Add(i);
+            }
+            r.RunsWithResidue = hit.Count;
+            r.TenthsWithResidue = hit.Select(i => (int)(10L * i / r.MeasuredRuns)).Distinct().Count();
+            r.OnlyLastRuns = hit.Count > 0 && hit.Min() >= r.MeasuredRuns * 0.9;
+            return r;
+        }
+
         // ---- tools ----
 
         /// <summary>

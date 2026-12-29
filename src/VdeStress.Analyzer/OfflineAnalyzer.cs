@@ -1068,6 +1068,9 @@ namespace VdeStress.Analyzer
         private static long ParseLong(string s) => long.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out long v) ? v : 0;
         private static double ParseDouble(string s) => double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double v) ? v : 0.0;
 
+        public static List<long> ReadRunStarts(string runsCsv) =>
+            File.Exists(runsCsv) ? ReadRunsCsv(runsCsv).Select(r => r.QpcStartTicks).Where(q => q > 0).ToList() : new List<long>();
+
         private static List<RunRecord> ReadRunsCsv(string path)
         {
             var list = new List<RunRecord>();

@@ -200,6 +200,14 @@ namespace VdeStress.Host
             const int minSettleRuns = 3;
             bool abortedByUser = false;
             int seq = 0;
+            var probes = new List<GrowthProbe>();
+            long lastProbeQpc = 0;
+
+            void AddProbe(LayerCheckpoint c)
+            {
+                probes.Add(new GrowthProbe { Iteration = c.Iteration, PrivateBytes = c.PrivateBytes, ManagedLiveBytes = c.ManagedLiveBytes, HandleCount = c.HandleCount });
+                lastProbeQpc = Win32Native.GetQpcTicks();
+            }
 
             using (var runsWriter = new StreamWriter(new FileStream(runsCsvPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false)))
             using (var diffsWriter = new StreamWriter(new FileStream(diffsCsvPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false)))
@@ -379,6 +387,16 @@ namespace VdeStress.Host
                         settling = null;
                     }
 
+                    if (config.GrowthProbes && probes.Count > 0 && GrowthProbe.IsDue(
+                        seq - probes[probes.Count - 1].Iteration, (qRunEnd - lastProbeQpc) / (double)Math.Max(1, shared.QpcFreq),
+                        config.MaxIterations > 0 ? config.MaxIterations - probes[0].Iteration : 0, config.DurationSeconds - effectiveWarmupS))
+                    {
+                        ForceFullCompactGc();
+                        AddProbe(CaptureCheckpoint("Probe", seq, forcedGc: true, note: ""));
+                        shared.LastHeartbeatQpc = lastProbeQpc;
+                        mmf?.Write(ref shared);
+                    }
+
                     if (warmupReached)
                     {
                         warmupCaptured = true;
@@ -387,6 +405,7 @@ namespace VdeStress.Host
                             // In Mode B/C diagnostic runs, force GC right at warmup end for crisp managed/native baseline
                             ForceFullCompactGc();
                             layers.Checkpoints.Add(CaptureCheckpoint("WarmupEnd", seq, forcedGc: true, note: "诊断模式预热结束（GC后基线）"));
+                            if (config.GrowthProbes) AddProbe(layers.Checkpoints[layers.Checkpoints.Count - 1]);
                             // Clear per-tool timeline accrued during warmup so Mode C only counts post-warmup steady growth
                             ledger?.Reset();
                             // Mark the trace after the collection: what it freed was allocated during warm-up.
@@ -482,6 +501,11 @@ namespace VdeStress.Host
                 // Stage 1: Forced full blocking compacting GC + LOH compaction (ToolBlock still alive)
                 ForceFullCompactGc();
                 layers.Checkpoints.Add(CaptureCheckpoint("Stage1_PostGc", seq, forcedGc: true, note: "强制完整GC+LOH压缩后（仍持有ToolBlock）"));
+                if (probes.Count > 0)
+                {
+                    if (seq > probes[probes.Count - 1].Iteration) AddProbe(layers.Checkpoints[layers.Checkpoints.Count - 1]);
+                    Utilities.WriteJsonAtomic(Path.Combine(attrDir, GrowthProbe.FileName), probes);
+                }
 
                 // Capture Mode A VM & Handle diff at Stage 1 (while ToolBlock still alive)
                 if (isFormal && vmWarmup != null && hndWarmup != null)

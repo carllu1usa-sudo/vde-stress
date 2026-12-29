@@ -22,6 +22,7 @@
     <Compile Include="..\..\src\VdeStress.Cli\BisectSearch.cs" LinkBase="Cli" />
     <Compile Include="..\..\src\VdeStress.Cli\QueueRunner.cs" LinkBase="Cli" />
     <Compile Include="..\..\src\VdeStress.Attribution\XperfDumpParser.cs" LinkBase="Attribution" />
+    <Compile Include="..\..\src\VdeStress.Attribution\RunRecurrence.cs" LinkBase="Attribution" />
     <Compile Include="..\..\src\VdeStress.Attribution\EtwTimeBase.cs" LinkBase="Attribution" />
     <Compile Include="..\..\src\VdeStress.Attribution\NativeEtwAttributor.cs" LinkBase="Attribution" />
     <Compile Include="..\..\src\VdeStress.Attribution\HeapRegions.cs" LinkBase="Attribution" />

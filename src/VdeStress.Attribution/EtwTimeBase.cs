@@ -33,6 +33,8 @@ namespace VdeStress.Attribution
         /// <summary>Only for traces recorded before marks existed.</summary>
         public double WarmupSecondsFallback { get; set; }
         public List<EtwMarker> Markers { get; set; } = new List<EtwMarker>();
+        /// <summary>When each run began, in order. Empty for traces recorded before this was kept.</summary>
+        public List<long> RunStartQpc { get; set; } = new List<long>();
     }
 
     public static class EtwMarkers

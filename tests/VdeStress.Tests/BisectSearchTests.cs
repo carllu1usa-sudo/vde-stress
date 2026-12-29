@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using VdeStress.Analyzer;
 using VdeStress.Cli;
 using VdeStress.Common;
 using Xunit;
@@ -178,6 +179,71 @@ namespace VdeStress.Tests
             }
             Assert.True(missed == 0, $"missed {missed}/200");
             Assert.True(wrong <= 4, $"wrongly confirmed {wrong}/200");
+        }
+
+        /// <summary>One trial as the Host measures it: 20 points over 240 runs, neighbouring points alike, 4 KiB pages.</summary>
+        private static BisectTrial Probed(double bytesPerRun, double noiseKiB, Random rng, double runs = 240)
+        {
+            double Gauss() => Math.Sqrt(-2 * Math.Log(1 - rng.NextDouble())) * Math.Cos(2 * Math.PI * rng.NextDouble());
+            double wander = Gauss();
+            var probes = Enumerable.Range(0, 20).Select(i =>
+            {
+                wander = 0.3 * wander + Math.Sqrt(1 - 0.09) * Gauss();
+                double b = 800e6 + bytesPerRun * i * runs / 19 + noiseKiB * 1024 * wander;
+                return new GrowthProbe { Iteration = 30 + (int)(i * runs / 19), PrivateBytes = (long)Math.Ceiling(b / 4096) * 4096, ManagedLiveBytes = 1000, HandleCount = 100 };
+            }).ToList();
+            var rate = GrowthRate.From(probes);
+            return new BisectTrial { Valid = true, BytesPerRun = rate.BytesPerRun, StandardError = rate.StandardError };
+        }
+
+        private static (int Right, int Wrong, double Resolution, string Text) Repeat(double leak, double noiseKiB, double runs, int times = 200)
+        {
+            int right = 0, wrong = 0;
+            double resolution = 0;
+            string text = "";
+            for (int seed = 1; seed <= times; seed++)
+            {
+                var rng = new Random(seed);
+                var tools = Named(64);
+                var none = BisectSearch.UpstreamLeaves(tools, new List<ToolDependencyEdge>());
+                var r = new BisectSearch(tools, none, 1024, 24, (l, t, enabled) => Probed(enabled.Contains("T20") ? leak : 0, noiseKiB, rng, runs)).Run();
+                if (Found(r).SequenceEqual(new[] { "T20" })) right++;
+                if (r.Suspects.Any(s => s.ToolPath != "T20")) wrong++;
+                resolution += r.Resolution / times;
+                text = r.Summarize(1024, 64);
+            }
+            return (right, wrong, resolution, text);
+        }
+
+        [Fact]
+        public void Finds_a_tool_that_loses_2_5_KiB_per_run()
+        {
+            var (right, wrong, _, _) = Repeat(2560, noiseKiB: 64, runs: 240);
+            Assert.True(right >= 180 && wrong <= 10, $"right {right}, wrong {wrong} of 200");
+        }
+
+        [Theory]
+        [InlineData(64)]
+        [InlineData(1024)]
+        public void Noise_alone_accuses_no_tool(double noiseKiB)
+        {
+            var (_, wrong, _, _) = Repeat(0, noiseKiB, runs: 240, times: 400);
+            Assert.True(wrong <= 20, $"{wrong}/400");
+        }
+
+        [Fact]
+        public void Says_how_small_a_growth_it_could_have_seen()
+        {
+            var (right, _, resolution, text) = Repeat(2560, noiseKiB: 1024, runs: 240);
+            Assert.True(right < 20);
+            Assert.True(resolution > 5000, resolution.ToString());
+            Assert.Contains("每步延长到约", text);
+        }
+
+        [Fact]
+        public void Growth_without_enough_points_has_no_error_estimate()
+        {
+            Assert.Null(GrowthRate.From(Enumerable.Range(1, GrowthProbe.MinPoints - 1).Select(i => new GrowthProbe { Iteration = i, PrivateBytes = i }).ToList()));
         }
     }
 }

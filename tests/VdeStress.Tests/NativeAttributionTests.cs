@@ -251,6 +251,49 @@ namespace VdeStress.Tests
             finally { Directory.Delete(dir, true); }
         }
 
+        [Fact]
+        public void A_small_leak_in_every_run_ranks_above_caches_that_hold_more()
+        {
+            if (!OperatingSystem.IsLinux()) return; // uses a shell script in place of xperf
+            var t = new Trace();
+            t.Header();
+            var ring = new Queue<ulong>();
+            for (int k = 0; k < 200; k++)
+            {
+                double at = 70 + k * 0.5;
+                if (k == 40) t.Mark(EtwMarkers.Warmup, at - 0.01);
+                t.Context.RunStartQpc.Add(Trace.Qpc(at));
+                void Block(double dt, long size, string frame) { ring.Enqueue(t.Alloc(at + dt, size)); t.Stack(at + dt, "ntdll.dll!RtlAllocateHeap", frame); }
+
+                Block(0.05, 2560, "leak.dll!Small"); ring.Clear();                        // 2.5 KiB, every run
+                if (k % 4 == 0) { Block(0.10, 1000, "leak4.dll!Fourth"); ring.Clear(); }  // every fourth run
+                if (k >= 60 && k < 72) { Block(0.15, 900_000, "pool.dll!Fill"); ring.Clear(); }
+                if (k < 195) { t.Free(at + 0.21, t.Alloc(at + 0.2, 500_000)); }
+                else { Block(0.2, 500_000, "ring.dll!Latest"); ring.Clear(); }            // the newest five results are kept
+            }
+            t.Mark(EtwMarkers.End, 171);
+
+            string dir = Directory.CreateTempSubdirectory("vdes_etw").FullName;
+            try
+            {
+                File.WriteAllBytes(Path.Combine(dir, "etw_merged.etl"), new byte[8192]);
+                File.WriteAllLines(Path.Combine(dir, "dump.txt"), t.Lines);
+                string xperf = Path.Combine(dir, "xperf");
+                File.WriteAllText(xperf, $"#!/bin/sh\ncase \"$*\" in *dumper*) cat '{dir}/dump.txt';; esac\n");
+                File.SetUnixFileMode(xperf, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                var top = NativeEtwSession.AnalyzeEtlFilesInDirectory(xperf, dir, Pid, t.Context, 1, "", new List<ToolExecutionInterval>(), out _).TopSources;
+
+                Assert.Equal(new[] { "leak.dll", "leak4.dll", "pool.dll", "ring.dll" }, top.Select(x => x.ModuleName));
+                Assert.Equal(100, top[0].RunsWithResiduePct);
+                Assert.Equal(2560, top[0].BytesPerRun);
+                Assert.Contains("几乎每轮", top[0].PatternLabel);
+                Assert.Contains("约每 4 轮一次", top[1].PatternLabel);
+                Assert.Contains("只集中在 12 轮", top[2].PatternLabel);
+                Assert.Contains("会轮换的缓存", top[3].PatternLabel);
+            }
+            finally { Directory.Delete(dir, true); }
+        }
+
         // ---- per-tool memory ledger ----
 
         private sealed class FakeProcess

@@ -544,6 +544,7 @@ namespace VdeStress.Cli
                             string marksPath = Path.Combine(attrDir, EtwContext.MarkerFileName);
                             if (File.Exists(marksPath))
                                 etwSession.Context.Markers = Utilities.FromJson<List<EtwMarker>>(File.ReadAllText(marksPath, Encoding.UTF8)) ?? new List<EtwMarker>();
+                            etwSession.Context.RunStartQpc = OfflineAnalyzer.ReadRunStarts(Path.Combine(attrDir, "runs.csv"));
                             Utilities.WriteJsonAtomic(Path.Combine(attrDir, "etw", EtwContext.FileName), etwSession.Context);
                             natReport = etwSession.StopAndAnalyze(actualNetDelta, toolIntervals, out var etwTimeline);
                             if (etwTimeline != null && etwTimeline.TotalAttributedBytes > 0)
