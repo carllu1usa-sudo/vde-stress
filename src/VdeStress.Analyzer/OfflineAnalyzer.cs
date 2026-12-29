@@ -26,6 +26,7 @@ namespace VdeStress.Analyzer
         public NativeAllocTopReport NativeAllocTop { get; set; }
         public ToolTimelineAttributionReport ToolTimeline { get; set; }
         public ToolBisectReport ToolBisect { get; set; }
+        public List<ReloadCycleRecord> ReloadCycles { get; set; } = new List<ReloadCycleRecord>();
         public bool IsLegacyLayout { get; set; }
     }
 
@@ -70,7 +71,9 @@ namespace VdeStress.Analyzer
 
             if (raw.IsLegacyLayout)
                 summary.NotesAndLimitations.Add("通过 v1.0 兼容适配层读取历史目录布局（根目录 runs.csv/resources.csv）。");
-            if (!isFormal)
+            if (cfg.Mode.Equals("reload", StringComparison.OrdinalIgnoreCase))
+                summary.NotesAndLimitations.Add("工程每跑几轮就关闭一次，所以这次运行不评价长时间泄漏、耗时和结果一致性。这些请用标准压测。");
+            else if (!isFormal)
                 summary.NotesAndLimitations.Add($"当前运行模式为 [{cfg.Mode}]（诊断/归因模式），结果已与正式验收隔离，不得作为正式性能/吞吐验收依据。");
 
             // ===== 1. Stability & Run Counts =====
@@ -380,6 +383,7 @@ namespace VdeStress.Analyzer
 
             // ===== 6. Multi-dimensional Independent Verdicts & Exit Code =====
             EvaluateVerdictsAndExitCode(summary, raw, cfg);
+            if (cfg.Mode.Equals("reload", StringComparison.OrdinalIgnoreCase)) ReloadJudge.Apply(summary, cfg, raw.ReloadCycles);
 
             return (summary, troughs, raw);
         }
@@ -1035,6 +1039,8 @@ namespace VdeStress.Analyzer
             string tlPath = Path.Combine(attrDir, "tool-timeline-attrib.json");
             if (File.Exists(tlPath))
                 data.ToolTimeline = Utilities.FromJson<ToolTimelineAttributionReport>(File.ReadAllText(tlPath, Encoding.UTF8));
+
+            data.ReloadCycles = ReloadCycleRecord.Read(Path.Combine(attrDir, ReloadCycleRecord.FileName));
 
             string bisPath = Path.Combine(attrDir, "tool-bisect-report.json");
             if (File.Exists(bisPath))

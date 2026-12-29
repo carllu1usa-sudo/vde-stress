@@ -67,7 +67,7 @@ namespace VdeStress.Analyzer
             sb.AppendLine();
             foreach (var n in s.NextSteps) sb.AppendLine($"- 下一步：{n.Title}。{n.Why}");
             sb.AppendLine();
-            sb.AppendLine("## 六维结论");
+            sb.AppendLine(s.Reload != null ? "## 结论" : "## 六维结论");
             sb.AppendLine();
             sb.AppendLine("| 项目 | 状态 | 说明 | 证据 |");
             sb.AppendLine("|---|---|---|---|");

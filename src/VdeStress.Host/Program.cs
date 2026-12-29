@@ -100,6 +100,9 @@ namespace VdeStress.Host
 
         private static int RunExecution(StressConfig config, string workingProject, string runDir, string mmfName, string syncPrefix)
         {
+            if (config.Mode.Equals("reload", StringComparison.OrdinalIgnoreCase))
+                return ReloadCycles.Run(config, workingProject, runDir, mmfName, () => CreateAdapter(config));
+
             bool isFormal = config.Mode.Equals("formal", StringComparison.OrdinalIgnoreCase);
             bool isDiagnose = config.Mode.Equals("diagnose", StringComparison.OrdinalIgnoreCase);
             bool isBisect = config.Mode.Equals("bisect", StringComparison.OrdinalIgnoreCase);
@@ -540,7 +543,7 @@ namespace VdeStress.Host
             return abortedByUser ? ExitCodes.UserAborted : ExitCodes.Pass;
         }
 
-        private static void ForceFullCompactGc()
+        internal static void ForceFullCompactGc()
         {
             GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
@@ -549,7 +552,7 @@ namespace VdeStress.Host
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
         }
 
-        private static LayerCheckpoint CaptureCheckpoint(string stage, int iter, bool forcedGc, string note)
+        internal static LayerCheckpoint CaptureCheckpoint(string stage, int iter, bool forcedGc, string note)
         {
             IntPtr hProc = new IntPtr(-1);
             int selfPid;

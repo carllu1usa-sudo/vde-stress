@@ -81,6 +81,8 @@ namespace VdeStress.Cli
                         return CmdRun(opts, "formal");
                     case "diagnose":
                         return CmdRun(opts, "diagnose");
+                    case "reload-cycle":
+                        return CmdReload(opts);
                     case "bisect":
                         return CmdBisect(opts);
                     case "status":
@@ -192,6 +194,22 @@ namespace VdeStress.Cli
                 cfg.DurationSeconds = 2400;
                 cfg.WarmupSeconds = 300;
             }
+            var (rc, _, _) = RunOrchestrator.ExecuteRun(cfg, quiet: false);
+            return rc;
+        }
+
+        private static int CmdReload(Dictionary<string, string> opts)
+        {
+            var cfg = LoadOrBuildConfig(opts, "reload");
+            if (!opts.ContainsKey("config"))
+            {
+                if (!opts.ContainsKey("duration")) cfg.DurationSeconds = 1800;
+                cfg.WarmupSeconds = 0;
+                cfg.WarmupIterations = 0;
+            }
+            if (opts.TryGetValue("cycles", out var c) && int.TryParse(c, out int cycles) && cycles > 0) cfg.ReloadMaxCycles = cycles;
+            if (opts.TryGetValue("runs-per-cycle", out var r) && int.TryParse(r, out int runs) && runs > 0) cfg.ReloadRunsPerCycle = runs;
+            if (opts.TryGetValue("allowed-residue", out var a) && double.TryParse(a, NumberStyles.Float, CultureInfo.InvariantCulture, out double allowed) && allowed > 0) cfg.ReloadAllowedMiBPerCycle = allowed;
             var (rc, _, _) = RunOrchestrator.ExecuteRun(cfg, quiet: false);
             return rc;
         }
@@ -483,6 +501,8 @@ namespace VdeStress.Cli
                          [--allowed-growth <MiB/时，默认 1>] [--fail-on-warn] [--log-file <path>]
   vde-stress diagnose    --project <tolb> [--duration 2400] [--warmup 300] [--from-run <dir>] [--symbol-path <pdb>]
   vde-stress bisect      --project <tolb> [--strategy auto|timeline|bisect] [--step-seconds 300] [--from-run <dir>]
+  vde-stress reload-cycle --project <tolb> [--duration 1800] [--cycles <次数>] [--runs-per-cycle 3]
+                         [--allowed-residue <MiB/次，默认 0.5>]   反复加载和关闭工程，看每次留下多少内存
   vde-stress queue       --plan <json> [--start-at 22:30] [--restart]   按计划逐个测试多个工程，已完成的不重复
   vde-stress queue       --plan <json> --stop now|after-current|skip
   vde-stress status      --run-dir <dir>

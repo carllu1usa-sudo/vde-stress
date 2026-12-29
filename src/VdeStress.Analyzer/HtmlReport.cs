@@ -110,6 +110,7 @@ namespace VdeStress.Analyzer
                 case "formal": return "标准压测";
                 case "diagnose": return "追因";
                 case "bisect": return "工具定位";
+                case "reload": return "反复加载";
                 default: return mode ?? "";
             }
         }
@@ -149,15 +150,19 @@ namespace VdeStress.Analyzer
             L("<!DOCTYPE html><html lang=zh-CN><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>");
             L($"<title>{H(_raw.Config.RunLabel)} 压测报告</title>");
             L("<style>" + Resource("report.css") + "</style></head><body>");
-            L("<nav aria-label=章节><div class=wrap><a href='#top'>结论</a><a href='#trend'>内存趋势</a><a href='#where'>内存去向</a><a href='#source'>增长来源</a><a href='#speed'>耗时</a><a href='#audit'>结果与工程</a><a href='#limits'>说明</a><button type=button id=theme>切换深浅色</button></div></nav>");
+            L("<nav aria-label=章节><div class=wrap><a href='#top'>结论</a>" + (_s.Reload != null ? "<a href='#reload'>每次残留</a><a href='#limits'>说明</a>" : "<a href='#trend'>内存趋势</a><a href='#where'>内存去向</a><a href='#source'>增长来源</a><a href='#speed'>耗时</a><a href='#audit'>结果与工程</a><a href='#limits'>说明</a>") + "<button type=button id=theme>切换深浅色</button></div></nav>");
             L("<main class=wrap>");
             WriteHeader();
             WriteVerdicts();
-            WriteTrend();
-            WriteWhere();
-            WriteSource();
-            WriteSpeed();
-            WriteAudit();
+            if (_s.Reload != null) WriteReload(_s.Reload);
+            else
+            {
+                WriteTrend();
+                WriteWhere();
+                WriteSource();
+                WriteSpeed();
+                WriteAudit();
+            }
             WriteLimits();
             L($"<footer>由 vde-stress 分析器 {H(_s.AnalyzerVersion)} 于 {H(LocalTime(_s.GeneratedUtc))} 生成。进程退出码 {_s.RecommendedExitCode}。</footer>");
             L("</main>");
@@ -177,7 +182,7 @@ namespace VdeStress.Analyzer
             L($"<h1><span class='st {_s.OverallStatus}'>{Icon(_s.OverallStatus)}<span style='color:var(--ink)'>{H(_s.OverallHeadline)}</span></span></h1>");
             string lead = Lead();
             if (lead.Length > 0) L($"<p class=lead>{H(lead)}</p>");
-            if (!_s.IsFormalAcceptanceEligible) L("<p class=lead>这次运行开启了诊断，速度和增长数字不能用于正式验收。</p>");
+            if (!_s.IsFormalAcceptanceEligible && _s.Reload == null) L("<p class=lead>这次运行开启了诊断，速度和增长数字不能用于正式验收。</p>");
 
             if (_s.NextSteps.Count > 0)
             {
@@ -192,6 +197,7 @@ namespace VdeStress.Analyzer
         /// <summary>The reason behind the headline: the most severe verdict in its own words.</summary>
         private string Lead()
         {
+            if (_s.Reload != null) return (_s.Verdicts.FirstOrDefault(v => v.Status == _s.OverallStatus) ?? _s.Verdicts[0]).Reason;
             if (_s.OverallStatus == VerdictStatus.Green)
                 return $"连续运行 {_s.TotalRuns:N0} 轮没有中断，内存增长低于允许值，耗时和算法结果保持稳定。";
             bool diag = !_s.IsFormalAcceptanceEligible && _s.OverallStatus != VerdictStatus.Red;
@@ -213,6 +219,39 @@ namespace VdeStress.Analyzer
             foreach (var v in _s.Verdicts)
                 L($"<div title='{H(v.Evidence)}'><span class=dim>{H(VerdictNames.For(v.Dimension))}</span>{Status(v.Status)}<span>{H(v.Reason)}</span></div>");
             L("</div>");
+        }
+
+        private void WriteReload(ReloadReport r)
+        {
+            L("<section id=reload><h2>每次关闭后的内存</h2>");
+            if (r.Cycles.Count < 2)
+            {
+                L("<p class=sub>完成的次数不足，没有数据可以画图。</p></section>");
+                return;
+            }
+            L("<p class=sub>每个点是一次“加载、运行、关闭、强制回收”之后剩下的内存。关闭能退干净，点就是平的；每次都比上次高，说明加载或关闭时有东西没释放。</p>");
+            L("<div class=chart><svg id=c-cyc role=img tabindex=0 aria-label='每次关闭工程后剩余内存的曲线，可用左右方向键查看数值'></svg><div class=tip id=tip-cyc></div></div>");
+            L($"<p class=muted>前 {r.SkippedCycles} 次只显示、不参与计算：头几次会加载运行库并建立缓存，这些内存本来就会一直留着。</p>");
+            L("<div class=stats>");
+            Stat("每次残留", r.Evaluated ? Signed(r.ResidueMiBPerCycle, 2) + " MiB" : "未评价");
+            Stat("95% 区间", r.Evaluated ? $"{Signed(r.CiLowMiBPerCycle, 2)} 到 {Signed(r.CiHighMiBPerCycle, 2)}" : "未评价");
+            Stat("关闭一次通常退回", Mib(r.TypicalReleaseMiB));
+            Stat("加载一次", F(r.TypicalLoadSeconds, 2) + " 秒");
+            L("</div>");
+            if (r.Evaluated)
+            {
+                L("<h3>每次留下的是什么</h3><div class=scroll><table><thead><tr><th>类别<th class=n>每次变化<th>怎么看</thead><tbody>");
+                L($"<tr><td>C# 存活对象<td class=n>{Signed(r.ManagedMiBPerCycle, 2)} MiB<td class=muted>持续增加，多半是静态集合或没取消的事件订阅还引用着旧工程");
+                L($"<tr><td>其他内存（C++ 原生为主）<td class=n>{Signed(r.ResidueMiBPerCycle - r.ManagedMiBPerCycle, 2)} MiB<td class=muted>持续增加，说明加载时申请的内存在关闭时没有释放");
+                L($"<tr><td>系统句柄<td class=n>{Signed(r.HandlesPerCycle, 1)}<td class=muted>文件、线程、事件等。每次加载都增加，时间长了会耗尽");
+                L($"<tr><td>GDI 对象<td class=n>{Signed(r.GdiPerCycle, 1)}<td class=muted>画笔、位图等，每个进程默认最多 10,000 个");
+                L($"<tr><td>USER 对象<td class=n>{Signed(r.UserPerCycle, 1)}<td class=muted>窗口、菜单等，每个进程默认最多 10,000 个");
+                L("</tbody></table></div>");
+            }
+            L($"<details><summary>全部 {r.Cycles.Count} 次的数据</summary><div class=scroll><table><thead><tr><th class=n>次<th class=n>加载<th class=n>关闭前<th class=n>关闭后<th class=n>C# 存活<th class=n>句柄<th class=n>GDI<th class=n>USER</thead><tbody>");
+            foreach (var c in r.Cycles)
+                L($"<tr><td class=n>{c.Cycle}<td class=n>{F(c.LoadSeconds, 2)} 秒<td class=n>{Mib(c.OpenPrivateBytes / MiB)}<td class=n>{Mib(c.ClosedPrivateBytes / MiB)}<td class=n>{Mib(c.ClosedManagedBytes / MiB)}<td class=n>{c.ClosedHandles:N0}<td class=n>{c.ClosedGdi:N0}<td class=n>{c.ClosedUser:N0}");
+            L("</tbody></table></div></details></section>");
         }
 
         private void WriteTrend()
@@ -309,7 +348,7 @@ namespace VdeStress.Analyzer
                     : $"<tr><td>C++ 原生内存<td class=n>{SignedMib(rest)}<td class=muted>净增减去以上两项。持续增长时需要追因到 DLL");
                 L($"<tr class=total><td>净增<td class=n>{SignedMib(net)}<td></tbody></table></div>");
                 if (b.BoundNativeGrowthHighMiB is double hi && b.BoundNativeGrowthLowMiB is double lo && rest >= 2.0)
-                    L($"<p class=muted>C++ 原生内存多出的部分里，关闭工程就会退回的有 {F(lo)} 到 {Mib(hi)}，其余关闭后仍留在进程里。只跑一次无法算得更准，反复加载测试（reload-cycle）可以直接测出每次加载残留多少。</p>");
+                    L($"<p class=muted>C++ 原生内存多出的部分里，关闭工程就会退回的有 {F(lo)} 到 {Mib(hi)}，其余关闭后仍留在进程里。只跑一次无法算得更准，“反复加载”测试可以直接测出每次加载残留多少。</p>");
                 string gpu = b.Bucket6_GpuDedicatedDeltaMiB.HasValue ? SignedMib(b.Bucket6_GpuDedicatedDeltaMiB.Value) : "未采集";
                 L("<div class=stats style='margin-top:20px'>");
                 Stat("系统句柄", Signed(b.Bucket6_HandleDelta, 0));
@@ -539,7 +578,7 @@ namespace VdeStress.Analyzer
                 hi = Math.Round(g.Max(r => r.ElapsedMs), 2)
             }).ToList();
             double t0 = res.Count > 0 ? res[0].ElapsedSeconds : 0;
-            string trend = _s.Verdicts.First(v => v.Dimension == "内存增长趋势").Status;
+            string trend = _s.Verdicts.FirstOrDefault(v => v.Dimension == "内存增长趋势")?.Status ?? "";
             string tone = trend == VerdictStatus.Green ? "good" : trend == VerdictStatus.Yellow ? "warn" : trend == VerdictStatus.Red ? "bad" : "unsure";
             var payload = new
             {
@@ -547,6 +586,8 @@ namespace VdeStress.Analyzer
                 lat,
                 troughs = _troughs.Where(t => !t.DroppedAsShortTail).Select(t => new { t = Math.Round((t.StartElapsedS + t.EndElapsedS) / 2 - t0, 1), v = Math.Round(t.FloorMiB, 2) }),
                 warm = Math.Round((_s.MeasurementStartElapsedS > 0 ? _s.MeasurementStartElapsedS : _firstRunS + _raw.Config.WarmupSeconds) - t0, 1),
+                cyc = _s.Reload?.Cycles.Select(c => new { c = c.Cycle, v = Math.Round(c.ClosedPrivateBytes / MiB, 2), open = Math.Round(c.OpenPrivateBytes / MiB, 2), h = c.ClosedHandles }),
+                skip = _s.Reload?.SkippedCycles ?? 0,
                 slow = Math.Round(_s.SlowThresholdUsedMs, 1),
                 zones = _s.SlowIntervals.Select(z => new { a = z.StartSeq, b = z.EndSeq }),
                 trend = _s.TrendEvaluated

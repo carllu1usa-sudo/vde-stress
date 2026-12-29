@@ -123,6 +123,9 @@ namespace VdeStress.Host
             {
                 MockNativeInterop.Native_AllocateToolBlockWorkingSet((UIntPtr)(ulong)tbBytes);
             }
+            if (config.Mock?.LeakBytesPerLoad > 0)
+                MockNativeInterop.Native_LeakHeapBytes((UIntPtr)(ulong)config.Mock.LeakBytesPerLoad, 4);
+            _disposed = false; // the same adapter may load again
         }
 
         public PreflightReport InspectProject(StressConfig config, string projectPath)

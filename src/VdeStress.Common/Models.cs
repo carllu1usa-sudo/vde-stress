@@ -51,13 +51,14 @@ namespace VdeStress.Common
         public int DriftAtIteration { get; set; } = -1;
         public double DriftDelta { get; set; } = 0.0;
         public int RejectEveryN { get; set; } = 0;
+        public int LeakBytesPerLoad { get; set; } = 0;
     }
 
     public class StressConfig
     {
         public string SchemaVersion { get; set; } = "1.2";
         public string RunLabel { get; set; } = "default-run";
-        public string Mode { get; set; } = "formal"; // formal (Mode A), diagnose (Mode B), bisect (Mode C)
+        public string Mode { get; set; } = "formal"; // formal (Mode A), diagnose (Mode B), bisect (Mode C), reload
         public string TargetKind { get; set; } = "vde"; // vde | mock
         public string VdeRoot { get; set; } = "";
         public string ProjectPath { get; set; } = "";
@@ -133,7 +134,7 @@ namespace VdeStress.Common
         // Reload cycles: load, run, close, collect, measure, again and again
         public int ReloadRunsPerCycle { get; set; } = 3;
         public int ReloadMaxCycles { get; set; } = 0; // 0 = as many as fit into the duration
-        public int ReloadMinCycles { get; set; } = 10; // fewer -> not evaluated
+        public int ReloadMinCycles { get; set; } = 15; // fewer -> not evaluated
         public double ReloadAllowedMiBPerCycle { get; set; } = 0.5;
 
         // Mock SUT options
@@ -741,6 +742,8 @@ namespace VdeStress.Common
         public NativeAllocTopReport NativeAllocTop { get; set; }
         public ToolTimelineAttributionReport ToolTimelineAttribution { get; set; }
         public ToolBisectReport ToolBisect { get; set; }
+        /// <summary>Only for reload tests.</summary>
+        public ReloadReport Reload { get; set; }
         /// <summary>Share of the net growth traced to a concrete type, call stack or tool. null = not evaluated.</summary>
         public double? AttributionCoveragePct { get; set; }
         /// <summary>Share of the net growth only sorted into a memory category (no code location). null = not evaluated.</summary>
