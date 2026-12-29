@@ -6,5 +6,6 @@
     { "ProjectPath": "D:\\Projects\\C.tolb", "Label": "C-reload", "Mode": "reload-cycle", "DurationSeconds": 1800, "WarmupSeconds": 0, "WindowSeconds": 30 }
   ],
   "Options": { "VdeRoot": "", "OutputRoot": "..\\runs", "SampleMs": 1000, "AllowedGrowthMiBPerHour": 1.0 },
-  "StopOnFailure": false
+  "StopOnFailure": false,
+  "PauseSeconds": 5
 }

@@ -42,7 +42,9 @@ namespace VdeStress.Gui
         {
             var list = new List<HistoryItem>();
             if (!Directory.Exists(root)) return list;
+            // The former "schedule" command kept its runs in a "tasks" folder of its own.
             var files = new DirectoryInfo(root).GetDirectories()
+                .SelectMany(d => Directory.Exists(Path.Combine(d.FullName, "tasks")) ? new DirectoryInfo(Path.Combine(d.FullName, "tasks")).GetDirectories() : new[] { d })
                 .Select(d => new FileInfo(Path.Combine(d.FullName, "analysis", "summary.json")))
                 .Where(f => f.Exists).OrderByDescending(f => StartedAt(f.Directory.Parent)).Take(100);
             foreach (var f in files)

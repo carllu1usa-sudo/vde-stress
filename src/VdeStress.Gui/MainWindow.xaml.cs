@@ -228,7 +228,13 @@ namespace VdeStress.Gui
 
         private void OnWindowDrop(object sender, DragEventArgs e)
         {
-            if (TabQueue.IsChecked == true) AddToPlan((e.Data.GetData(DataFormats.FileDrop) as string[]) ?? new string[0]);
+            var files = (e.Data.GetData(DataFormats.FileDrop) as string[]) ?? new string[0];
+            // Several projects at once can only be meant for the plan.
+            if (TabQueue.IsChecked == true || files.Count(f => f.EndsWith(".tolb", StringComparison.OrdinalIgnoreCase)) > 1)
+            {
+                AddToPlan(files);
+                TabQueue.IsChecked = true;
+            }
             else if (DroppedProject(e) is string p) SetProject(p);
         }
 

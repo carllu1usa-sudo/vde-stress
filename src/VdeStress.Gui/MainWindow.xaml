@@ -168,6 +168,7 @@
         <DockPanel x:Name="PageQueue" Grid.Row="2" Visibility="Collapsed" MaxWidth="1000" Margin="32,22,32,0">
             <DockPanel DockPanel.Dock="Top" Margin="0,0,14,0">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <ui:Button x:Name="BtnQueueReport" Content="汇总报告" Margin="0,0,8,0" Click="BtnQueueReport_Click" ToolTip="所有任务的结论和主要数字放在一页里" />
                     <ui:Button x:Name="BtnQueueLast" Content="跑完当前这项后停" Margin="0,0,8,0" Click="BtnQueueLast_Click" />
                     <ui:Button x:Name="BtnQueueStop" Content="停止计划" Click="BtnQueueStop_Click" ToolTip="当前任务保存已有数据后停止。下次开始时会重跑它" />
                     <ui:Button x:Name="BtnQueueStart" Appearance="Primary" Content="开始计划" MinWidth="110" Click="BtnQueueStart_Click" />
@@ -178,6 +179,10 @@
                         <TextBlock Text="开始时间" VerticalAlignment="Center" Margin="24,0,8,0" />
                         <ui:TextBox x:Name="TxtQueueStart" Width="112" PlaceholderText="立即" ClearButtonEnabled="False" TextChanged="TxtQueueStart_TextChanged"
                                     ToolTip="例如 22:30。留空则点“开始计划”后马上运行" />
+                        <TextBlock Text="任务间隔" VerticalAlignment="Center" Margin="20,0,8,0" />
+                        <ui:NumberBox x:Name="NumQueuePause" Width="112" Minimum="0" Maximum="3600" SmallChange="5" MaxDecimalPlaces="0" ClearButtonEnabled="False" ValueChanged="NumQueuePause_ValueChanged"
+                                      ToolTip="一项跑完后停多久再开始下一项" />
+                        <TextBlock Text="秒" VerticalAlignment="Center" Margin="8,0,0,0" />
                         <CheckBox x:Name="ChkQueueStopOnFailure" Content="有任务失败就停" Margin="20,0,0,0" VerticalAlignment="Center" Click="ChkQueueStopOnFailure_Click" />
                     </StackPanel>
                 </StackPanel>

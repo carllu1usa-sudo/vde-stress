@@ -85,6 +85,8 @@ namespace VdeStress.Common
         public List<RunTask> Tasks { get; set; } = new List<RunTask>();
         public RunOptions Options { get; set; } = new RunOptions();
         public bool StopOnFailure { get; set; }
+        /// <summary>Rest between two tasks, so that the machine settles before the next measurement.</summary>
+        public int PauseSeconds { get; set; } = 5;
 
         /// <exception cref="Newtonsoft.Json.JsonException">The file is not a valid plan.</exception>
         public static QueuePlan Load(string path)
@@ -149,6 +151,8 @@ namespace VdeStress.Common
         public bool StopAfterCurrent { get; set; }
         /// <summary>Why the queue ended; empty while it runs.</summary>
         public string EndReason { get; set; } = "";
+        /// <summary>Overview of the whole plan, written anew after every task.</summary>
+        public string ReportPath { get; set; } = "";
         public List<QueueTaskResult> Results { get; set; } = new List<QueueTaskResult>();
 
         public QueueTaskResult For(string taskId) => Results.FirstOrDefault(r => r.TaskId == taskId);

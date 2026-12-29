@@ -19,7 +19,7 @@ namespace VdeStress.Tests
         }
 
         private readonly string _dir = Directory.CreateTempSubdirectory("vdes_queue").FullName;
-        private readonly QueuePlan _plan = new QueuePlan();
+        private readonly QueuePlan _plan = new QueuePlan { PauseSeconds = 0 };
         private readonly List<Fake> _started = new List<Fake>();
         private readonly List<string> _said = new List<string>();
         private Func<Fake, int?> _exit = _ => ExitCodes.Pass;
@@ -69,6 +69,66 @@ namespace VdeStress.Tests
             _said.Add, pollMs: 1);
 
         private string[] Ran => _started.Select(f => _plan.Tasks.First(t => f.Arguments.Contains(t.ProjectPath)).Id).ToArray();
+
+        [Fact]
+        public void The_pause_is_kept_between_tasks_but_not_after_the_last()
+        {
+            _plan.PauseSeconds = 1;
+            Add("a", "b");
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            Assert.Equal(ExitCodes.Pass, Runner().Run());
+            Assert.Equal(new[] { "a", "b" }, Ran);
+            var a = State.For("a");
+            Assert.True(State.For("b").StartedUtc - a.EndedUtc >= TimeSpan.FromSeconds(1));
+            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(1.9), clock.Elapsed.ToString());
+        }
+
+        [Fact]
+        public void A_stop_during_the_pause_is_obeyed_at_once()
+        {
+            _plan.PauseSeconds = 3600;
+            Add("a", "b");
+            var stop = new System.Threading.Thread(() =>
+            {
+                while (State.For("a")?.State != QueueTaskState.Finished) System.Threading.Thread.Sleep(5);
+                QueueFiles.Request(PlanPath, QueueFiles.Stop);
+            });
+            stop.Start();
+            Assert.Equal(ExitCodes.UserAborted, Runner().Run());
+            Assert.Equal(new[] { "a" }, Ran);
+        }
+
+        [Fact]
+        public void The_overview_lists_every_task_with_its_figures_and_a_relative_link()
+        {
+            Add("a", "b&c", "d");
+            string root = Path.Combine(_dir, "out dir");
+            _plan.Options.OutputRoot = root;
+            string run = Path.Combine(root, "run1");
+            Directory.CreateDirectory(Path.Combine(run, "analysis"));
+            File.WriteAllText(Path.Combine(run, "analysis", "report.html"), "");
+            Utilities.WriteJsonAtomic(Path.Combine(run, "analysis", "summary.json"), new AnalysisSummary { TotalRuns = 1250, ActualDurationSeconds = 1200, LatencyP50Ms = 953, SteadyP50PrivateMiB = 2918, TrendEvaluated = true, HacSlopeMiBPerHour = 11.4 });
+            var state = new QueueState { EndReason = "已停止" };
+            state.Results.Add(new QueueTaskResult { TaskId = "a", Task = _plan.Tasks[0], State = QueueTaskState.Finished, ExitCode = 1, RunDir = run, Status = VerdictStatus.Yellow, Headline = "内存在涨" });
+            state.Results.Add(new QueueTaskResult { TaskId = "b&c", Task = _plan.Tasks[1], State = QueueTaskState.Finished, ExitCode = 3, Status = VerdictStatus.Red, Headline = "找不到工程" });
+            string page = Path.Combine(root, "plan-report.html");
+            VdeStress.Analyzer.QueueReport.Write(page, _plan, state);
+            string html = File.ReadAllText(page);
+            Assert.Contains("1 项异常，1 项需关注，1 项没有跑完", html);
+            Assert.Contains("+11.40 MiB/时", html);
+            Assert.Contains("href='run1/analysis/report.html'", html);
+            Assert.Contains("b&amp;c", html);
+            Assert.Contains("没有运行", html);
+        }
+
+        [Fact]
+        public void Every_start_writes_its_own_overview()
+        {
+            Add("a");
+            Runner().Run();
+            Assert.True(File.Exists(State.ReportPath));
+            Assert.Contains("[计划] 汇总报告: " + State.ReportPath, _said);
+        }
 
         [Fact]
         public void Tasks_run_in_order_with_their_own_settings()

@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
+using VdeStress.Analyzer;
 using VdeStress.Common;
 
 namespace VdeStress.Cli
@@ -72,6 +73,8 @@ namespace VdeStress.Cli
                 _state.EndReason = "";
                 _state.StopAfterCurrent = false;
                 _state.WaitingUntilUtc = null;
+                // A new file for every start: an earlier overview is never overwritten.
+                _state.ReportPath = Path.Combine(plan.Options.OutputRoot, "plan-report_" + DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture) + ".html");
 
                 // A task of a queue that died may still be running: wait for it instead of starting a second one beside it.
                 var orphan = _state.Results.FirstOrDefault(r => r.State == QueueTaskState.Running);
@@ -89,6 +92,7 @@ namespace VdeStress.Cli
                 _state.EndReason = end;
                 _state.WaitingUntilUtc = null;
                 Save();
+                WriteReport(plan);
                 Report(plan, end);
                 return Severity(end);
             }
@@ -115,6 +119,7 @@ namespace VdeStress.Cli
 
         private string RunAll(ref QueuePlan plan)
         {
+            DateTime? rested = null;
             while (true)
             {
                 ReadControl(null);
@@ -125,10 +130,14 @@ namespace VdeStress.Cli
                 var tasks = plan.Tasks;
                 var task = tasks.FirstOrDefault(t => _state.For(t.Id) == null);
                 if (task == null) return "全部完成";
+                // Reads the plan again on every pass: it may be edited during the pause.
+                if (rested != null && DateTime.UtcNow < rested.Value.AddSeconds(Math.Max(0, plan.PauseSeconds))) { Thread.Sleep(_pollMs); continue; }
 
                 _say($"[计划] {tasks.IndexOf(task) + 1}/{tasks.Count}　{task.Title}");
                 var r = Start(task, plan.Options);
                 Follow(r);
+                rested = DateTime.UtcNow;
+                WriteReport(plan);
                 _say($"[计划] 结果：{r.Headline}");
                 if (plan.StopOnFailure && r.Failed) return "有任务失败，已停止";
             }
@@ -230,6 +239,16 @@ namespace VdeStress.Cli
             return false;
         }
 
+        private void WriteReport(QueuePlan plan)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(_state.ReportPath));
+                QueueReport.Write(_state.ReportPath, plan, _state);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { _say("[计划] 汇总报告没有写成：" + ex.Message); }
+        }
+
         private void Report(QueuePlan plan, string end)
         {
             _say("");
@@ -242,6 +261,7 @@ namespace VdeStress.Cli
                 string report = r == null || r.RunDir.Length == 0 ? "" : Path.Combine(r.RunDir, "analysis", "report.html");
                 if (File.Exists(report)) _say("     " + report);
             }
+            if (File.Exists(_state.ReportPath)) _say("[计划] 汇总报告: " + _state.ReportPath);
         }
 
         private int Severity(string end)

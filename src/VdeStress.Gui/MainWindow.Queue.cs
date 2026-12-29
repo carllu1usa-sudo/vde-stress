@@ -38,11 +38,13 @@ namespace VdeStress.Gui
         {
             _queuePoll.Tick += (s, e) => PollQueue();
             TxtQueueStart.Text = _cfg.QueueStart;
+            NumQueuePause.Value = _plan.PauseSeconds;
             if (_preview) return;
             try { if (File.Exists(GuiSettings.PlanPath)) _plan = QueuePlan.Load(GuiSettings.PlanPath); }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is Newtonsoft.Json.JsonException) { _queueProblem = "上次的计划读不出来：" + ex.Message; }
             _queue = QueueState.Load(GuiSettings.PlanPath);
             ChkQueueStopOnFailure.IsChecked = _plan.StopOnFailure;
+            NumQueuePause.Value = _plan.PauseSeconds;
         }
 
         private void SavePlan()
@@ -97,6 +99,7 @@ namespace VdeStress.Gui
             bool busy = QueueBusy;
             BtnQueueStart.Visibility = PanelQueueOptions.Visibility = Show(!busy);
             BtnQueueStop.Visibility = BtnQueueLast.Visibility = Show(busy);
+            BtnQueueReport.Visibility = Show(_preview ? _queue.Results.Count > 0 : File.Exists(_queue.ReportPath));
             BtnQueueLast.IsEnabled = _queue.WaitingUntilUtc == null;
             BtnQueueLast.Content = _queue.StopAfterCurrent ? "取消“跑完后停”" : "跑完当前这项后停";
             TxtQueueInfo.Text = QueueInfo(busy);
@@ -399,6 +402,14 @@ namespace VdeStress.Gui
         }
 
         private void ChkQueueStopOnFailure_Click(object sender, RoutedEventArgs e) => Edit(() => _plan.StopOnFailure = ChkQueueStopOnFailure.IsChecked == true);
+
+        private void NumQueuePause_ValueChanged(object sender, NumberBoxValueChangedEventArgs e)
+        {
+            if (_loading || NumQueuePause.Value == null || (int)NumQueuePause.Value.Value == _plan.PauseSeconds) return;
+            Edit(() => _plan.PauseSeconds = (int)NumQueuePause.Value.Value);
+        }
+
+        private void BtnQueueReport_Click(object sender, RoutedEventArgs e) => Open(_queue.ReportPath);
 
         // ---------------------------------------------------------------- start and stop
 

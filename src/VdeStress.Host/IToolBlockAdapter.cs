@@ -4,6 +4,15 @@ using VdeStress.Common;
 
 namespace VdeStress.Host
 {
+    public struct ToolNodeTiming
+    {
+        public string ToolPath;
+        public string ToolType;
+        public bool IsBlock;
+        public double TotalMs;
+        public double ProcessingMs;
+    }
+
     public class ToolRunCapture
     {
         public string RootStatus { get; set; } = "Accept";
@@ -16,6 +25,7 @@ namespace VdeStress.Host
         public int NodesTotal { get; set; }
         public int NodesNonAccept { get; set; }
         public Dictionary<string, string> NodeStatuses { get; set; } = new Dictionary<string, string>(StringComparer.Ordinal);
+        public List<ToolNodeTiming> NodeTimings { get; set; } = new List<ToolNodeTiming>();
         public Dictionary<string, string> ScalarValues { get; set; } = new Dictionary<string, string>(StringComparer.Ordinal);
         public Dictionary<string, double?> ScalarNumerics { get; set; } = new Dictionary<string, double?>(StringComparer.Ordinal);
         public List<string> UncheckedNonScalarOutputs { get; set; } = new List<string>();

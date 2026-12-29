@@ -18,6 +18,9 @@ namespace VdeStress.Host
         private Assembly _tbAsm;
         private Type _tbType;
         private object _rootBlock;
+        private PropertyInfo _rsTotalTimeProp;
+        private PropertyInfo _rsProcTimeProp;
+        private bool _rsTimingPropsResolved;
         private readonly List<string> _loadedAssemblies = new List<string>();
         private readonly Dictionary<object, string> _toolToPath = new Dictionary<object, string>();
         private readonly Dictionary<object, string> _toolToType = new Dictionary<object, string>();
@@ -44,19 +47,31 @@ namespace VdeStress.Host
             if (string.IsNullOrWhiteSpace(_vdeRoot) || !Directory.Exists(_vdeRoot))
                 throw new DirectoryNotFoundException("未找到 VDE 安装目录，请配置 VdeRoot 或环境变量 INSWORKS_VDEROOT。");
 
+            _vdeRoot = Path.GetFullPath(_vdeRoot).TrimEnd('\\', '/');
             string refDir = Path.Combine(_vdeRoot, "ReferencedAssemblies");
+            string x64Dir = Path.Combine(_vdeRoot, "x64");
+            string binDir = Path.Combine(_vdeRoot, "bin");
+
+            // Always synchronize INSWORKS_VDEROOT and prepend this VDE version's directories ahead of system PATH
+            // so switching between multiple VDE versions on a test machine never resolves DLLs from a different install.
+            Environment.SetEnvironmentVariable("INSWORKS_VDEROOT", _vdeRoot);
+
+            var vdeDirs = new[] { _vdeRoot, refDir, x64Dir, binDir }.Where(Directory.Exists).ToList();
             string currentPath = Environment.GetEnvironmentVariable("PATH") ?? "";
-            if (!currentPath.Contains(_vdeRoot))
-            {
-                Environment.SetEnvironmentVariable("PATH", $"{_vdeRoot};{refDir};{currentPath}");
-            }
-            Win32Native.SetDllDirectory(_vdeRoot);
+            var existingEntries = currentPath
+                .Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries)
+                .Where(e => !vdeDirs.Any(d => string.Equals(d, e.Trim().TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)));
+            Environment.SetEnvironmentVariable("PATH", string.Join(";", vdeDirs.Concat(existingEntries)));
+
+            try { Environment.CurrentDirectory = _vdeRoot; } catch { }
+            Win32Native.SetDllDirectory(Directory.Exists(x64Dir) ? x64Dir : _vdeRoot);
 
             AppDomain.CurrentDomain.AssemblyResolve += (s, e) =>
             {
                 string dllName = new AssemblyName(e.Name).Name + ".dll";
-                foreach (var dir in new[] { _vdeRoot, refDir })
+                foreach (var dir in new[] { refDir, _vdeRoot, x64Dir, binDir })
                 {
+                    if (!Directory.Exists(dir)) continue;
                     string candidate = Path.Combine(dir, dllName);
                     if (File.Exists(candidate))
                     {
@@ -451,6 +466,26 @@ namespace VdeStress.Host
                 {
                     object rs = SafeGetProp(item.Tool, "RunStatus");
                     stStr = rs != null ? (SafeGetProp(rs, "Result")?.ToString() ?? "Unknown") : "Unknown";
+                    if (rs != null)
+                    {
+                        if (!_rsTimingPropsResolved)
+                        {
+                            var rsType = rs.GetType();
+                            _rsTotalTimeProp = rsType.GetProperty("TotalTime", BindingFlags.Public | BindingFlags.Instance);
+                            _rsProcTimeProp = rsType.GetProperty("ProcessingTime", BindingFlags.Public | BindingFlags.Instance);
+                            _rsTimingPropsResolved = true;
+                        }
+                        double totalMs = ReadDoubleProp(rs, _rsTotalTimeProp);
+                        double procMs = ReadDoubleProp(rs, _rsProcTimeProp);
+                        cap.NodeTimings.Add(new ToolNodeTiming
+                        {
+                            ToolPath = item.Path,
+                            ToolType = item.TypeName,
+                            IsBlock = _tbType.IsInstanceOfType(item.Tool),
+                            TotalMs = totalMs,
+                            ProcessingMs = procMs
+                        });
+                    }
                     bool isAccept = stStr.Equals("Accept", StringComparison.OrdinalIgnoreCase);
                     if (!isAccept)
                     {
@@ -578,6 +613,20 @@ namespace VdeStress.Host
         private static string GetPropString(object obj, string propName)
         {
             return SafeGetProp(obj, propName)?.ToString() ?? "";
+        }
+
+        private static double ReadDoubleProp(object obj, PropertyInfo prop)
+        {
+            if (obj == null || prop == null) return 0.0;
+            try
+            {
+                object v = prop.GetValue(obj);
+                if (v is double d) return d;
+                if (v is float f) return f;
+                if (v != null) return Convert.ToDouble(v, System.Globalization.CultureInfo.InvariantCulture);
+            }
+            catch { }
+            return 0.0;
         }
 
         private static bool GetPropBool(object obj, string propName)
