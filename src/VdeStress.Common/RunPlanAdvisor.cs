@@ -35,6 +35,13 @@ namespace VdeStress.Common
                 plan.TimeCost = $"最多 {bisectMaxSteps} 步 × {Format(durationS)} = {Format((long)bisectMaxSteps * durationS)}，另加每步加载工程的时间";
                 return plan;
             }
+            if (mode == "reload-cycle")
+            {
+                plan.CanAnswer = "每加载、关闭一次工程，进程里会不会留下没释放的内存或句柄；关闭一次通常能退回多少内存。";
+                plan.CannotAnswer = "工程一直开着、连续运行时内存涨不涨。那要用标准压测。";
+                plan.TimeCost = $"{Format(durationS)}，循环次数取决于加载一次要多久，至少要 {defaults.ReloadMinCycles} 次才下结论";
+                return plan;
+            }
             if (mode == "diagnose")
             {
                 plan.CanAnswer = "增长来自哪个 C# 类型、哪个 C++ DLL 和调用栈。";
@@ -61,6 +68,10 @@ namespace VdeStress.Common
             }
             return plan;
         }
+
+        /// <summary>Upper estimate, including loading, analysis and report.</summary>
+        public static long EstimateSeconds(string mode, int durationS, int bisectMaxSteps = 24) =>
+            mode == "bisect" ? (long)bisectMaxSteps * (durationS + 60) : durationS + (mode == "diagnose" ? 420 : 180);
 
         public static string Format(long sec)
         {

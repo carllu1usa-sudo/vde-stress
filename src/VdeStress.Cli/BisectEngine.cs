@@ -43,6 +43,8 @@ namespace VdeStress.Cli
             string ts = DateTime.Now.ToString("HHmmss");
             string shortLabel = (baseConfig.RunLabel ?? "b").Length > 16 ? baseConfig.RunLabel.Substring(0, 16) : (baseConfig.RunLabel ?? "b");
             string sessionDir = Path.Combine(outRoot, $"{ts}_bis_{shortLabel}");
+            // The short name carries no date, to keep the paths below it short.
+            for (int n = 2; Directory.Exists(sessionDir); n++) sessionDir = Path.Combine(outRoot, $"{ts}_bis_{shortLabel}_{n}");
             string attrDir = Path.Combine(sessionDir, "attribution");
             Directory.CreateDirectory(attrDir);
             if (!quiet) Console.WriteLine($"[会话] {sessionDir}");

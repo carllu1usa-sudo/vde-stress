@@ -91,6 +91,8 @@ namespace VdeStress.Cli
                         return CmdAnalyze(opts);
                     case "compare":
                         return CmdCompare(opts);
+                    case "queue":
+                        return CmdQueue(opts);
                     case "verify-mock":
                         return CmdVerifyMock(opts);
                     default:
@@ -408,6 +410,64 @@ namespace VdeStress.Cli
             return 0;
         }
 
+        private static int CmdQueue(Dictionary<string, string> opts)
+        {
+            if (!opts.TryGetValue("plan", out string plan) || !File.Exists(plan))
+            {
+                Console.Error.WriteLine("用 --plan 指定计划文件。" + (string.IsNullOrEmpty(plan) ? "" : "找不到：" + plan));
+                return ExitCodes.PreflightError;
+            }
+            if (opts.TryGetValue("stop", out string how))
+            {
+                if (!QueueState.Load(plan).Active) { Console.WriteLine("这份计划没有在运行。"); return 0; }
+                string cmd = how == "true" || how == "now" ? QueueFiles.Stop : how;
+                if (cmd != QueueFiles.Stop && cmd != QueueFiles.StopAfterCurrent && cmd != QueueFiles.Skip)
+                {
+                    Console.Error.WriteLine("--stop 只能是 now、after-current 或 skip。");
+                    return ExitCodes.PreflightError;
+                }
+                QueueFiles.Request(plan, cmd);
+                Console.WriteLine(cmd == QueueFiles.Skip ? "已请求跳过当前任务。" : cmd == QueueFiles.Stop ? "已请求停止，当前任务会保存已有数据。" : "当前任务跑完后停止。");
+                return 0;
+            }
+            DateTime? startUtc = null;
+            if (opts.TryGetValue("start-at", out string at))
+            {
+                if (!QueueFiles.TryParseStart(at, DateTime.Now, out var local))
+                {
+                    Console.Error.WriteLine("--start-at 的写法是 22:30 或 \"2026-01-31 22:30\"。");
+                    return ExitCodes.PreflightError;
+                }
+                startUtc = local.ToUniversalTime();
+            }
+
+            string exe = Process.GetCurrentProcess().MainModule.FileName;
+            string dir = AppDomain.CurrentDomain.BaseDirectory;
+            // "MainModule" is the runtime itself on Mono.
+            if (!Path.GetFileName(exe).Equals("vde-stress.exe", StringComparison.OrdinalIgnoreCase)) exe = Path.Combine(dir, "vde-stress.exe");
+            var runner = new QueueRunner(plan,
+                (args, log) =>
+                {
+                    using (var p = Process.Start(new ProcessStartInfo(exe, $"{args} --log-file {RunProcess.Quote(log)}") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = dir }))
+                        return (p.Id, p.StartTime.ToUniversalTime());
+                },
+                RunProcess.IsAlive,
+                runDir => CmdStop(new Dictionary<string, string> { ["run-dir"] = runDir }),
+                pid => Win32Native.KillProcessTree(pid),
+                Console.WriteLine);
+            Console.CancelKeyPress += (s, e) => { e.Cancel = true; runner.Interrupt(); };
+
+            // Also between tasks and while waiting for the start time.
+            Win32Native.SetThreadExecutionState(Win32Native.EXECUTION_STATE.ES_CONTINUOUS | Win32Native.EXECUTION_STATE.ES_SYSTEM_REQUIRED);
+            try { return runner.Run(startUtc, opts.ContainsKey("restart")); }
+            catch (Newtonsoft.Json.JsonException ex)
+            {
+                Console.Error.WriteLine("计划文件格式不对：" + ex.Message);
+                return ExitCodes.PreflightError;
+            }
+            finally { Win32Native.SetThreadExecutionState(Win32Native.EXECUTION_STATE.ES_CONTINUOUS); }
+        }
+
         private static int CmdVerifyMock(Dictionary<string, string> opts)
         {
             string outDir = opts.TryGetValue("out", out string o) ? o : Path.Combine(Directory.GetCurrentDirectory(), "mock-verification-runs");
@@ -423,6 +483,8 @@ namespace VdeStress.Cli
                          [--allowed-growth <MiB/时，默认 1>] [--fail-on-warn] [--log-file <path>]
   vde-stress diagnose    --project <tolb> [--duration 2400] [--warmup 300] [--from-run <dir>] [--symbol-path <pdb>]
   vde-stress bisect      --project <tolb> [--strategy auto|timeline|bisect] [--step-seconds 300] [--from-run <dir>]
+  vde-stress queue       --plan <json> [--start-at 22:30] [--restart]   按计划逐个测试多个工程，已完成的不重复
+  vde-stress queue       --plan <json> --stop now|after-current|skip
   vde-stress status      --run-dir <dir>
   vde-stress stop        --run-dir <dir> [--force]
   vde-stress analyze     --run-dir <dir> [--tolerance <float>] [--slow-ms <ms>] [--warmup-s <s>] [--window-s <s>]

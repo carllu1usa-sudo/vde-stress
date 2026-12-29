@@ -130,6 +130,12 @@ namespace VdeStress.Common
         public double BisectLeakRateThresholdBytesPerRun { get; set; } = 4096.0;
         public List<string> DisabledToolPaths { get; set; } = new List<string>();
 
+        // Reload cycles: load, run, close, collect, measure, again and again
+        public int ReloadRunsPerCycle { get; set; } = 3;
+        public int ReloadMaxCycles { get; set; } = 0; // 0 = as many as fit into the duration
+        public int ReloadMinCycles { get; set; } = 10; // fewer -> not evaluated
+        public double ReloadAllowedMiBPerCycle { get; set; } = 0.5;
+
         // Mock SUT options
         public MockScenarioOptions Mock { get; set; } = new MockScenarioOptions();
     }

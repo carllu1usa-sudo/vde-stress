@@ -79,7 +79,7 @@ namespace VdeStress.Gui
             icon.Margin = new Thickness(0, 1, 0, 0);
             g.Children.Add(icon);
 
-            string mode = s.Mode == "diagnose" ? "追因" : s.Mode == "bisect" ? "工具定位" : "标准压测";
+            string mode = RunModes.Name(s.Mode);
             string facts = $"{it.When:yyyy-MM-dd HH:mm}　{mode}　{RunPlanAdvisor.Format((long)s.ActualDurationSeconds)}，{s.TotalRuns:N0} 轮　内存 {Num(s.SteadyP50PrivateMiB, 0)} MiB"
                 + (s.TrendEvaluated ? $"　增长 {(s.HacSlopeMiBPerHour >= 0 ? "+" : "−")}{Num(Math.Abs(s.HacSlopeMiBPerHour), 2)} MiB/时" : "");
             var text = new StackPanel

@@ -47,6 +47,13 @@ namespace VdeStress.Gui
                     await Task.Delay(400);
                     await Shot(outDir, "05_history" + suffix);
 
+                    TabQueue.IsChecked = true;
+                    SampleQueue(running: false);
+                    await Shot(outDir, "07_queue" + suffix);
+                    SampleQueue(running: true);
+                    await Shot(outDir, "08_queue_running" + suffix);
+                    _queue = new QueueState { EndReason = "未开始" };
+
                     TabSettings.IsChecked = true;
                     await Shot(outDir, "06_settings" + suffix);
                     _cfg.OutputRoot = @"D:\vde-stress\runs";
@@ -92,6 +99,31 @@ namespace VdeStress.Gui
             Chart.InvalidateVisual();
             _run = null;
             ShowPage();
+        }
+
+        private void SampleQueue(bool running)
+        {
+            RunTask T(string name, string mode, RunLength l) => new RunTask { Id = name + mode, ProjectPath = @"D:\projects\" + name + ".tolb", Mode = mode, DurationSeconds = l.DurationSeconds, WarmupSeconds = l.WarmupSeconds, WindowSeconds = l.WindowSeconds };
+            _plan = new QueuePlan
+            {
+                Tasks =
+                {
+                    T(@"label\LabelCheck", "run", Presets["run"][3]), T(@"connector\ConnectorPins_v2", "run", Presets["run"][3]),
+                    T(@"bearing\BearingSurface_v7", "run", Presets["run"][4]), T(@"bearing\BearingSurface_v7", "bisect", Presets["bisect"][3]),
+                    T(@"weld\WeldSeam_LongProjectName_Station04_2026", "reload-cycle", Presets["reload-cycle"][1]), T(@"weld\WeldSeam_v3", "diagnose", new RunLength(2700, 300, 120))
+                }
+            };
+            _queue = new QueueState { EndReason = "未开始" };
+            if (running)
+            {
+                using (var self = System.Diagnostics.Process.GetCurrentProcess()) _queue = new QueueState { RunnerPid = self.Id, RunnerStartUtc = self.StartTime.ToUniversalTime() };
+                void R(int i, string state, string status, string headline) => _queue.Results.Add(new QueueTaskResult { TaskId = _plan.Tasks[i].Id, Task = _plan.Tasks[i], State = state, Status = status, Headline = headline, StartedUtc = DateTime.UtcNow.AddMinutes(-73) });
+                R(0, QueueTaskState.Finished, VerdictStatus.Green, "已评价的部分全部通过");
+                R(1, QueueTaskState.Finished, VerdictStatus.Red, "检出 2 项潜在外部副作用（如文件写入/硬件/通信），默认阻断。");
+                R(2, QueueTaskState.Running, VerdictStatus.NotEvaluated, "");
+            }
+            TxtQueueStart.Text = running ? "" : "22:30";
+            RefreshQueue(force: true);
         }
 
         private static AnalysisSummary SampleSummary(string overall)

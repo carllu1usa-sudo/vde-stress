@@ -23,6 +23,7 @@
         <Border Grid.Row="1" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1">
             <DockPanel Margin="32,0,22,0" LastChildFill="False">
                 <RadioButton x:Name="TabRun" DockPanel.Dock="Left" Style="{StaticResource TabStyle}" Content="测试" IsChecked="True" Checked="Tab_Checked" />
+                <RadioButton x:Name="TabQueue" DockPanel.Dock="Left" Style="{StaticResource TabStyle}" Content="计划" Checked="Tab_Checked" />
                 <RadioButton x:Name="TabHistory" DockPanel.Dock="Left" Style="{StaticResource TabStyle}" Content="历史" Checked="Tab_Checked" />
                 <RadioButton x:Name="TabSettings" DockPanel.Dock="Left" Style="{StaticResource TabStyle}" Content="设置" Checked="Tab_Checked" />
                 <ui:Button x:Name="BtnTheme" DockPanel.Dock="Right" Appearance="Transparent" BorderThickness="0" Padding="8,5" Click="BtnTheme_Click" VerticalAlignment="Center" />
@@ -68,6 +69,12 @@
                                 <TextBlock Style="{StaticResource Muted}" Margin="0,2,0,0" Text="工具定位。在工程副本上逐组禁用工具，反复试跑。" />
                             </StackPanel>
                         </RadioButton>
+                        <RadioButton x:Name="OptReload" GroupName="Mode" Tag="reload-cycle" Style="{StaticResource OptionStyle}" BorderThickness="0,1,0,0" Checked="Mode_Checked">
+                            <StackPanel>
+                                <TextBlock Text="反复切换工程，内存能不能退干净" FontWeight="SemiBold" />
+                                <TextBlock Style="{StaticResource Muted}" Margin="0,2,0,0" Text="反复加载。加载、跑几轮、关闭，循环多次，看每次关闭后剩下多少。" />
+                            </StackPanel>
+                        </RadioButton>
                     </StackPanel>
                 </Border>
 
@@ -99,6 +106,8 @@
 
                 <StackPanel Orientation="Horizontal" Margin="0,24,0,0">
                     <ui:Button x:Name="BtnStart" Appearance="Primary" Content="开始" MinWidth="128" Height="38" FontSize="15" Click="BtnStart_Click" />
+                    <ui:Button x:Name="BtnToQueue" Content="加入计划" Height="38" FontSize="15" Margin="8,0,0,0" Click="BtnToQueue_Click"
+                               ToolTip="按上面的设置加到“计划”里，与其他工程排队逐个运行" />
                     <TextBlock x:Name="TxtStartHint" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="16,0,0,0" />
                 </StackPanel>
             </StackPanel>
@@ -154,6 +163,30 @@
                 </Expander>
             </StackPanel>
         </ScrollViewer>
+
+        <!-- ============ 计划 ============ -->
+        <DockPanel x:Name="PageQueue" Grid.Row="2" Visibility="Collapsed" MaxWidth="1000" Margin="32,22,32,0">
+            <DockPanel DockPanel.Dock="Top">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <ui:Button x:Name="BtnQueueLast" Content="跑完当前这项后停" Margin="0,0,8,0" Click="BtnQueueLast_Click" />
+                    <ui:Button x:Name="BtnQueueStop" Content="停止计划" Click="BtnQueueStop_Click" ToolTip="当前任务保存已有数据后停止。下次开始时会重跑它" />
+                    <ui:Button x:Name="BtnQueueStart" Appearance="Primary" Content="开始计划" MinWidth="110" Click="BtnQueueStart_Click" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal">
+                    <ui:Button Content="添加工程…" Click="BtnQueueAdd_Click" />
+                    <StackPanel x:Name="PanelQueueOptions" Orientation="Horizontal">
+                        <TextBlock Text="开始时间" VerticalAlignment="Center" Margin="24,0,8,0" />
+                        <ui:TextBox x:Name="TxtQueueStart" Width="112" PlaceholderText="立即" ClearButtonEnabled="False" TextChanged="TxtQueueStart_TextChanged"
+                                    ToolTip="例如 22:30。留空则点“开始计划”后马上运行" />
+                        <CheckBox x:Name="ChkQueueStopOnFailure" Content="有任务失败就停" Margin="20,0,0,0" VerticalAlignment="Center" Click="ChkQueueStopOnFailure_Click" />
+                    </StackPanel>
+                </StackPanel>
+            </DockPanel>
+            <TextBlock x:Name="TxtQueueInfo" DockPanel.Dock="Top" Style="{StaticResource Muted}" Margin="0,12,0,12" />
+            <ScrollViewer Focusable="False" VerticalScrollBarVisibility="Auto">
+                <StackPanel x:Name="PanelQueue" Margin="0,0,14,24" />
+            </ScrollViewer>
+        </DockPanel>
 
         <!-- ============ 历史 ============ -->
         <DockPanel x:Name="PageHistory" Grid.Row="2" Visibility="Collapsed" MaxWidth="1000" Margin="32,22,32,0">

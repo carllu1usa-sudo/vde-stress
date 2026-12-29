@@ -40,8 +40,7 @@ namespace VdeStress.Gui
 
         // ---------------------------------------------------------------- start
 
-        // A trailing backslash would escape the closing quote on the command line.
-        private static string Quote(string s) => "\"" + s.Replace("\"", "").TrimEnd('\\') + "\"";
+        private static string Quote(string s) => RunProcess.Quote(s);
 
         private string ProjectArgs()
         {
@@ -50,13 +49,18 @@ namespace VdeStress.Gui
             return _cfg.AllowSideEffects ? a + " --allow-side-effects" : a;
         }
 
-        private string ProjectName => _cfg.UseMock ? "模拟工程" : Path.GetFileNameWithoutExtension(_cfg.ProjectPath);
+        /// <summary>The set-up page as one task.</summary>
+        private RunTask CurrentTask() => new RunTask
+        {
+            Id = NewTaskId(), ProjectPath = _cfg.ProjectPath, UseMock = _cfg.UseMock, Label = _cfg.RunLabel, Mode = _cfg.Mode,
+            DurationSeconds = Length.DurationSeconds, WarmupSeconds = Length.WarmupSeconds, WindowSeconds = Length.WindowSeconds
+        };
 
         private void BtnStart_Click(object sender, RoutedEventArgs e) => StartRun(_cfg.Mode);
 
         private void StartRun(string action)
         {
-            if (_run != null || !EnsureCli()) return;
+            if (_run != null || _queue.Active || !EnsureCli()) return;
             var len = action == "verify-mock" ? new RunLength() : new RunLength(Length.DurationSeconds, Length.WarmupSeconds, Length.WindowSeconds);
             string args, title;
             if (action == "verify-mock")
@@ -66,14 +70,9 @@ namespace VdeStress.Gui
             }
             else
             {
-                string label = string.IsNullOrEmpty(_cfg.RunLabel) ? ProjectName : _cfg.RunLabel;
-                string time = action == "bisect" ? $"--step-seconds {len.DurationSeconds} --strategy auto" : $"--duration {len.DurationSeconds}";
-                args = $"{action} {ProjectArgs()} --label {Quote(label)} {time} --warmup {len.WarmupSeconds} --window {len.WindowSeconds} --sample-ms {_cfg.SampleMs}"
-                    + $" --allowed-growth {_cfg.AllowedGrowthMiBPerHour.ToString(CultureInfo.InvariantCulture)} --out {Quote(_cfg.OutputRoot)}";
-                if (_cfg.AllowConcurrent) args += " --allow-concurrent";
-                if (_cfg.StrictChildException) args += " --strict-child-exception";
-                if (action != "run" && _cfg.SymbolPath.Length > 0) args += $" --symbol-path {Quote(_cfg.SymbolPath)}";
-                title = $"{ProjectName}　{ModeName(action)}　{(action == "bisect" ? "每步 " : "")}{RunPlanAdvisor.Format(len.DurationSeconds)}";
+                var task = CurrentTask();
+                args = task.Arguments(_cfg);
+                title = task.Title;
             }
 
             try
@@ -103,14 +102,17 @@ namespace VdeStress.Gui
 
         private void ReattachIfNeeded()
         {
+            StartQueuePolling();
             var run = ActiveRun.Load();
-            if (run == null) return;
+            if (run == null || _run != null) return;
             Attach(run, "");
             PollRun(); // also finishes at once when the run ended while no window was open
         }
 
-        private void Attach(ActiveRun run, string firstLine)
+        private void Attach(ActiveRun run, string firstLine, bool show = true)
         {
+            // A task of the queue starts on its own: it must not pull the user away from what they are looking at.
+            if (!show) show = _showLive && !string.IsNullOrEmpty(_shown?.QueueTaskId);
             _run = _shown = run;
             _log = new FileTail(run.LogPath);
             _csv = null;
@@ -120,8 +122,8 @@ namespace VdeStress.Gui
             TxtLog.Text = firstLine.Length > 0 ? firstLine + Environment.NewLine : "";
             foreach (var m in new[] { MetMem, MetFloor, MetIter, MetMs, MetHandles, MetCpu }) m.Text = "—";
 
-            _showLive = true;
-            TabRun.IsChecked = true;
+            if (run.QueueTaskId.Length == 0) TabRun.IsChecked = true;
+            _showLive = show;
             SetLiveLayout(running: true);
             TxtRunTitle.Text = run.Title;
             Head(null, "正在准备");
@@ -150,7 +152,7 @@ namespace VdeStress.Gui
             PanelVerdicts.Visibility = PanelNext.Visibility = Show(!running);
             BtnStop.Visibility = Show(running);
             BtnStop.IsEnabled = true;
-            BtnStop.Content = "停止";
+            BtnStop.Content = string.IsNullOrEmpty(_shown?.QueueTaskId) ? "停止" : "跳过这一项";
             BtnForce.Visibility = Visibility.Collapsed;
             BtnNew.Visibility = Show(!running);
             BtnFolder.Visibility = Show(!running && (_preview || Directory.Exists(_shown?.RunDir ?? "")));
@@ -166,8 +168,6 @@ namespace VdeStress.Gui
             HeadIcon.Visibility = Show(status != null);
             TxtHead.Text = text;
         }
-
-        private static string ModeName(string action) => action == "diagnose" ? "追因" : action == "bisect" ? "工具定位" : "标准压测";
 
         // ---------------------------------------------------------------- live updates
 
@@ -195,13 +195,12 @@ namespace VdeStress.Gui
             if (lines.Length == 0) return;
             foreach (string line in lines)
             {
-                if (line.StartsWith("[会话] ", StringComparison.Ordinal))
+                if (RunProcess.SessionDir(line) is string dir)
                 {
-                    _run.RunDir = line.Substring(5).Trim();
-                    _run.Save();
+                    _run.RunDir = dir;
+                    if (_run.QueueTaskId.Length == 0) _run.Save();
                 }
-                else if (line.StartsWith("[PREFLIGHT", StringComparison.Ordinal) || line.StartsWith("  [阻断]", StringComparison.Ordinal) || line.StartsWith("致命错误", StringComparison.Ordinal))
-                    _errors.Add(line.Substring(line.IndexOf(']') + 1).Trim());
+                else if (RunProcess.Problem(line) is string problem) _errors.Add(problem);
             }
             AppendLog(string.Join(Environment.NewLine, lines));
         }
@@ -335,6 +334,12 @@ namespace VdeStress.Gui
             if (run == null) return;
             BtnStop.IsEnabled = false;
             BtnStop.Content = "正在停止";
+            if (run.QueueTaskId.Length > 0 && !force)
+            {
+                _stopRequestedUtc = _stopRequestedUtc ?? DateTime.UtcNow;
+                QueueFiles.Request(GuiSettings.PlanPath, QueueFiles.Skip + ":" + run.QueueTaskId);
+                return;
+            }
             if (run.Action == "verify-mock" || run.RunDir.Length == 0)
             {
                 // Nothing has been measured yet, so there is nothing to save.
@@ -359,16 +364,8 @@ namespace VdeStress.Gui
             var run = _run;
             int? rc = run.ExitCode();
             _run = null;
-            if (!_preview) ActiveRun.Clear();
-
-            AnalysisSummary s = null;
-            string summary = run.RunDir.Length > 0 ? Path.Combine(run.RunDir, "analysis", "summary.json") : "";
-            if (File.Exists(summary))
-            {
-                try { s = Utilities.FromJson<AnalysisSummary>(File.ReadAllText(summary, Encoding.UTF8)); }
-                catch (JsonException) { }
-            }
-            ShowResult(run, rc, s);
+            if (!_preview && run.QueueTaskId.Length == 0) ActiveRun.Clear();
+            ShowResult(run, rc, RunProcess.Summary(run.RunDir));
         }
 
         private void ShowResult(ActiveRun run, int? rc, AnalysisSummary s)
@@ -428,7 +425,7 @@ namespace VdeStress.Gui
             len.DurationSeconds = n.DurationSeconds;
             len.WarmupSeconds = n.WarmupSeconds;
             len.WindowSeconds = n.WindowSeconds;
-            (n.Mode == "diagnose" ? OptDiagnose : n.Mode == "bisect" ? OptBisect : OptRun).IsChecked = true;
+            ModeOption(n.Mode).IsChecked = true;
             _cfg.Mode = n.Mode;
             SaveSettings();
             BtnNew_Click(this, null);
