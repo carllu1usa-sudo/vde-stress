@@ -13,6 +13,7 @@ namespace VdeStress.Common
                 case "内存增长归因": return "增长来源";
                 case "速度与阶段慢态": return "算法耗时";
                 case "结果一致性": return "算法结果";
+                case "重复加载残留": return "反复加载";
                 default: return dimension;
             }
         }

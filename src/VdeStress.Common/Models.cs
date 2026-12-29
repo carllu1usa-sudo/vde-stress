@@ -51,13 +51,14 @@ namespace VdeStress.Common
         public int DriftAtIteration { get; set; } = -1;
         public double DriftDelta { get; set; } = 0.0;
         public int RejectEveryN { get; set; } = 0;
+        public int LeakBytesPerLoad { get; set; } = 0;
     }
 
     public class StressConfig
     {
         public string SchemaVersion { get; set; } = "1.2";
         public string RunLabel { get; set; } = "default-run";
-        public string Mode { get; set; } = "formal"; // formal (Mode A), diagnose (Mode B), bisect (Mode C)
+        public string Mode { get; set; } = "formal"; // formal (Mode A), diagnose (Mode B), bisect (Mode C), reload
         public string TargetKind { get; set; } = "vde"; // vde | mock
         public string VdeRoot { get; set; } = "";
         public string ProjectPath { get; set; } = "";
@@ -68,6 +69,11 @@ namespace VdeStress.Common
         public int MaxIterations { get; set; } = 0; // 0 = unlimited (by duration)
         public int WarmupSeconds { get; set; } = 1200;
         public int WarmupIterations { get; set; } = 0; // optional iteration warmup override for fast tests
+        /// <summary>
+        /// Formal runs: collect garbage once when warm-up ends, let the project settle, then start the measurement. The start
+        /// is then measured the same way as the end, and the measured phase itself stays free of interference.
+        /// </summary>
+        public bool AlignBaseline { get; set; } = true;
         public int SampleIntervalMs { get; set; } = 1000;
 
         // Analysis parameters (v1.2 confirmed defaults)
@@ -122,8 +128,16 @@ namespace VdeStress.Common
         public int BisectWarmupSeconds { get; set; } = 60;
         public int BisectWarmupIterations { get; set; } = 0;
         public int BisectMaxSteps { get; set; } = 24;
-        public double BisectLeakRateThresholdBytesPerRun { get; set; } = 4096.0;
+        public double BisectLeakRateThresholdBytesPerRun { get; set; } = 1024.0;
+        /// <summary>Set by the tool search: measure memory many times during a trial instead of only at both ends.</summary>
+        public bool GrowthProbes { get; set; }
         public List<string> DisabledToolPaths { get; set; } = new List<string>();
+
+        // Reload cycles: load, run, close, collect, measure, again and again
+        public int ReloadRunsPerCycle { get; set; } = 3;
+        public int ReloadMaxCycles { get; set; } = 0; // 0 = as many as fit into the duration
+        public int ReloadMinCycles { get; set; } = 15; // fewer -> not evaluated
+        public double ReloadAllowedMiBPerCycle { get; set; } = 0.5;
 
         // Mock SUT options
         public MockScenarioOptions Mock { get; set; } = new MockScenarioOptions();
@@ -290,9 +304,21 @@ namespace VdeStress.Common
         public double CommitAvailMb { get; set; }
         public double? GpuDedicatedMb { get; set; } // null = not collected (never reported as 0)
         public double? GpuSharedMb { get; set; }
+        public int? Gen2Count { get; set; } // full collections so far in the Host; null = not reported
         public string State { get; set; } = "";
         public int Iteration { get; set; }
         public bool Alive { get; set; }
+    }
+
+    /// <summary>Written by the Host when the measured phase begins, i.e. after warm-up, the aligning collection and the settling runs.</summary>
+    public class MeasurementStart
+    {
+        public const string FileName = "measurement-start.json";
+        public int BaselineIteration { get; set; } // the collection and the snapshots happened after this iteration
+        public int Iteration { get; set; }         // first iteration that counts
+        public string Utc { get; set; } = "";
+        public long QpcTicks { get; set; }
+        public double PauseSeconds { get; set; }   // time spent on the collection and the snapshots
     }
 
     public class SessionSummary
@@ -358,6 +384,11 @@ namespace VdeStress.Common
         public int Bucket6_GdiDelta { get; set; }
         public int Bucket6_UserDelta { get; set; }
         public double? Bucket6_GpuDedicatedDeltaMiB { get; set; } // null = not collected
+        /// <summary>Growth outside the .NET heap since the end of warm-up; null unless both ends were measured after a collection.</summary>
+        public double? NativeGrowthMiB { get; set; }
+        /// <summary>Limits for the part of it that is released when the project closes.</summary>
+        public double? BoundNativeGrowthLowMiB { get; set; }
+        public double? BoundNativeGrowthHighMiB { get; set; }
         public string PrimarySuspectCategory { get; set; } = "";
         public string SummaryChinese { get; set; } = "";
     }
@@ -424,7 +455,10 @@ namespace VdeStress.Common
         public long NetBytes { get; set; }
         public long OutstandingBlocks { get; set; }
         public long TypicalBlockSizeBytes { get; set; }
-        public string PatternLabel { get; set; } = ""; // 线性持续未释放（疑似泄漏） | 阶梯高水位增长 | 堆碎片化
+        /// <summary>null when the trace could not be matched to the runs.</summary>
+        public double? RunsWithResiduePct { get; set; }
+        public double? BytesPerRun { get; set; }
+        public string PatternLabel { get; set; } = "";
     }
 
     public class NativeAllocTopReport
@@ -488,6 +522,8 @@ namespace VdeStress.Common
         public bool ExecutionValid { get; set; }
         public string InvalidReason { get; set; } = "";
         public double NetGrowthBytesPerRun { get; set; }
+        /// <summary>One standard error of the growth; 0 = not known, only both ends were measured.</summary>
+        public double StandardErrorBytesPerRun { get; set; }
         public double HeapBytesPerRun { get; set; }
         public double VirtualAllocBytesPerRun { get; set; }
         public double ManagedBytesPerRun { get; set; }
@@ -515,6 +551,8 @@ namespace VdeStress.Common
         public string StrategyUsed { get; set; } = "";
         public double BaselineRateBytesPerRun { get; set; }
         public double ThresholdBytesPerRun { get; set; }
+        /// <summary>Growth of a single tool that these trials could have told from noise. 0 = not known.</summary>
+        public double ResolutionBytesPerRun { get; set; }
         public List<string> SuspectedTools { get; set; } = new List<string>();
         public bool FrameworkLevelLeakDetected { get; set; }
         public bool CounterProofVerified { get; set; }
@@ -540,6 +578,9 @@ namespace VdeStress.Common
         public double PrivateP01MiB { get; set; }
         public double PrivateMinMiB { get; set; }
         public double PrivateP50MiB { get; set; }
+        /// <summary>Average memory right after the full collections in this window; null when they were not reported.</summary>
+        public double? GcFloorMiB { get; set; }
+        [Newtonsoft.Json.JsonIgnore] public double FloorMiB => GcFloorMiB ?? PrivateP05MiB;
         public bool IsShallowOutlier { get; set; }
     }
 
@@ -684,6 +725,9 @@ namespace VdeStress.Common
         public string TrendNotEvaluatedReason { get; set; } = "";
         public double? SuggestedDurationHours { get; set; }
         public bool SawtoothAliasingWarning { get; set; }
+        public bool TroughsAlignedToGc { get; set; }
+        public double TroughWindowSecondsUsed { get; set; }
+        public double MeasurementStartElapsedS { get; set; }
         public double EstimatedSawtoothPeriodSeconds { get; set; }
 
         // Latency & throughput
@@ -723,6 +767,8 @@ namespace VdeStress.Common
         public NativeAllocTopReport NativeAllocTop { get; set; }
         public ToolTimelineAttributionReport ToolTimelineAttribution { get; set; }
         public ToolBisectReport ToolBisect { get; set; }
+        /// <summary>Only for reload tests.</summary>
+        public ReloadReport Reload { get; set; }
         /// <summary>Share of the net growth traced to a concrete type, call stack or tool. null = not evaluated.</summary>
         public double? AttributionCoveragePct { get; set; }
         /// <summary>Share of the net growth only sorted into a memory category (no code location). null = not evaluated.</summary>

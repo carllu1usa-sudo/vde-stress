@@ -93,7 +93,21 @@ function ruler(){
   text(svg, w-R, h-6, 'MiB/时', {'text-anchor': 'end'});
 }
 
-const draw = () => { memory(); latency(); ruler(); };
+function cycles(){
+  const svg = $('c-cyc'), pts = D.cyc; if (!svg || !pts || pts.length < 2) return;
+  const a = pts[0].c, b = pts[pts.length-1].c, [lo, hi] = range(pts.map(p => p.v), .12);
+  const tk = niceTicks(a, b, f0(svg)).out.filter(v => Number.isInteger(v));
+  const f = frame(svg, 260, lo, hi, a - .5, b + .5, 'MiB', tk, v => '第 ' + v + ' 次'), X = p => f.x(p.c), Y = p => f.y(p.v);
+  if (D.skip > 0 && D.skip < pts.length) {
+    const x = f.x(pts[D.skip-1].c + .5); el('rect', {x: f.L, y: f.T, width: x - f.L, height: f.h-f.T-f.B, fill: 'var(--ink-3)', opacity: .1}, svg);
+    if (x - f.L > 60) text(svg, f.L+6, f.T+14, '不计入');
+  }
+  el('path', {d: path(pts, X, Y), fill: 'none', stroke: 'var(--s1)', 'stroke-width': 2, 'stroke-linejoin': 'round'}, svg);
+  if (pts.length <= 80) pts.forEach(p => el('circle', {cx: X(p), cy: Y(p), r: 4, fill: 'var(--s1)', stroke: 'var(--page)', 'stroke-width': 1.5}, svg));
+  hover(svg, $('tip-cyc'), f, pts, X, p => `<b>${fmt(p.v, 1)} MiB</b> 关闭后<br>${fmt(p.open, 1)} MiB 关闭前<br>第 ${p.c} 次，句柄 ${p.h.toLocaleString('en-US')}`, Y);
+}
+
+const draw = () => { cycles(); memory(); latency(); ruler(); };
 ['t-ws', 't-tr'].forEach(i => { const e = $(i); if (e) e.onchange = memory; });
 document.querySelectorAll('[data-copy]').forEach(b => b.onclick = async () => {
   const c = b.previousElementSibling;

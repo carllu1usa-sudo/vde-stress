@@ -18,6 +18,13 @@ namespace VdeStress.Tests
         public double NoiseMiB = 1.0;
         public double SawtoothMiB = 100;
         public int Seed = 1;
+        public double SawtoothPeriodS = 120;
+        /// <summary>Relative spread of the time between collections; real collectors do not run like a clock.</summary>
+        public double SawtoothJitter;
+        public bool ReportCollections;
+        /// <summary>Extra memory held during warm-up and released by the aligning collection at MeasurementStart.BaselineIteration.</summary>
+        public MeasurementStart Start;
+        public double WarmupExcessMiB;
         public string FinalState = "Completed";
         public bool NoMemoryCounter;
         public string GpuCell = "";
@@ -60,6 +67,7 @@ namespace VdeStress.Tests
                 Mode = Config.Mode, FinalState = FinalState, ActualRunWallSeconds = n, TotalIterations = n,
                 WatchdogTriggerReason = FinalState == "WatchdogKilled" ? "单轮执行超时" : ""
             });
+            if (Start != null) Utilities.WriteJsonAtomic(Path.Combine(data, MeasurementStart.FileName), Start);
             if (Layers != null) Utilities.WriteJsonAtomic(Path.Combine(attr, "attribution-layers.json"), Layers);
             if (Managed != null) Utilities.WriteJsonAtomic(Path.Combine(attr, "managed-heap-diff.json"), Managed);
             if (Bisect != null) Utilities.WriteJsonAtomic(Path.Combine(attr, "tool-bisect-report.json"), Bisect);
@@ -68,14 +76,17 @@ namespace VdeStress.Tests
             var rng = new Random(Seed);
             double G() => Math.Sqrt(-2 * Math.Log(1 - rng.NextDouble())) * Math.Cos(2 * Math.PI * rng.NextDouble());
             var res = new StringBuilder("sample,ts_utc,elapsed_s,pid,private_bytes,working_set_bytes,handle_count,gpu_dedicated_mb,"
-                + (LegacyGpuColumns ? "gpu_util_pct," : "") + "state,iteration,alive\n");
-            double phase = rng.NextDouble() * 120;
+                + (LegacyGpuColumns ? "gpu_util_pct," : "") + (ReportCollections ? "gen2_count," : "") + "state,iteration,alive\n");
+            double period = SawtoothPeriodS, since = rng.NextDouble() * period;
+            int collections = 0;
             for (int t = 0; t < n; t++)
             {
-                double mb = 2700 + SawtoothMiB * (((t + phase) % 120) / 120.0) + LeakMiBPerHour * t / 3600.0 + NoiseMiB * G();
+                double mb = 2700 + SawtoothMiB * since / SawtoothPeriodS + LeakMiBPerHour * t / 3600.0 + NoiseMiB * G();
+                if (Start != null && t + 1 <= Start.BaselineIteration) mb += WarmupExcessMiB;
+                if (++since >= period) { since -= period; collections++; period = SawtoothPeriodS * (1 + SawtoothJitter * (2 * rng.NextDouble() - 1)); }
                 if (NoMemoryCounter) mb = 0;
                 res.Append(string.Join(",", t + 1, "", (60 + t).ToString("F1", I), 1, (long)(mb * 1048576), (long)(mb * 0.8 * 1048576), 1000, GpuCell));
-                res.Append(LegacyGpuColumns ? ",0.0" : "").Append(",Running,").Append(t + 1).Append(",1\n");
+                res.Append(LegacyGpuColumns ? ",0.0" : "").Append(ReportCollections ? "," + collections : "").Append(",Running,").Append(t + 1).Append(",1\n");
             }
             File.WriteAllText(Path.Combine(data, "resources.csv"), res.ToString());
 

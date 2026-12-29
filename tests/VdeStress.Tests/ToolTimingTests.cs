@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using VdeStress.Analyzer;
@@ -8,7 +7,7 @@ using Xunit;
 
 namespace VdeStress.Tests
 {
-    public class ToolTimingAndScheduleTests
+    public class ToolTimingTests
     {
         [Fact]
         public void Tool_timing_accumulator_computes_exact_mean_percentiles_and_csv_roundtrip()
@@ -72,57 +71,6 @@ namespace VdeStress.Tests
             Assert.Contains("Root/SlowBlender", html);
             Assert.Contains("ToolBlock 汇总耗时", html);
             Assert.Contains("各工具耗时排行", md);
-        }
-
-        [Theory]
-        [InlineData("", true, false)]
-        [InlineData("23:30", true, true)]
-        [InlineData("08:15", true, true)]
-        [InlineData("2026-12-30 02:00", true, true)]
-        [InlineData("not-a-time", false, false)]
-        public void Schedule_start_time_parser_resolves_hhmm_and_full_datetime(string raw, bool ok, bool hasTarget)
-        {
-            var now = new DateTime(2026, 12, 29, 20, 0, 0);
-            bool parsed = ScheduleTimeHelper.TryResolveStartTime(raw, now, out DateTime? target, out string err);
-            Assert.Equal(ok, parsed);
-            Assert.Equal(hasTarget, target.HasValue);
-            if (!ok) Assert.NotEmpty(err);
-            if (raw == "23:30") Assert.Equal(new DateTime(2026, 12, 29, 23, 30, 0), target.Value);
-            if (raw == "08:15") Assert.Equal(new DateTime(2026, 12, 30, 8, 15, 0), target.Value); // rolled to tomorrow
-            if (raw == "2026-12-30 02:00") Assert.Equal(new DateTime(2026, 12, 30, 2, 0, 0), target.Value);
-        }
-
-        [Fact]
-        public void Schedule_report_generator_outputs_summary_html_and_markdown()
-        {
-            string dir = Path.Combine(Path.GetTempPath(), "vdes_sched_rep_" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(dir);
-            try
-            {
-                var st = new ScheduleRunStatus
-                {
-                    PlanName = "夜间多工程计划",
-                    SessionDir = dir,
-                    State = "Completed",
-                    TotalEnabled = 2,
-                    CompletedCount = 2,
-                    PassedCount = 1,
-                    WarnCount = 1,
-                    Results = new List<ScheduleTaskOutcome>
-                    {
-                        new ScheduleTaskOutcome { Index = 1, Label = "3D_Blender_Demo", ProjectPath = @"D:\a.tolb", Mode = "run", Status = "Completed", OverallStatus = VerdictStatus.Green, OverallHeadline = "全部通过", ActualDurationSeconds = 1800, TotalRuns = 11000, LatencyP50Ms = 161.2, SteadyP50PrivateMiB = 512 },
-                        new ScheduleTaskOutcome { Index = 2, Label = "Ins2D_AllTools", ProjectPath = @"D:\b.tolb", Mode = "diagnose", Status = "Completed", OverallStatus = VerdictStatus.Yellow, OverallHeadline = "内存在持续增长", ActualDurationSeconds = 1200, TotalRuns = 1250, LatencyP50Ms = 953.0, SteadyP50PrivateMiB = 2918, TrendEvaluated = true, HacSlopeMiBPerHour = 11.4 }
-                    }
-                };
-                string htmlPath = ScheduleReportGenerator.GenerateAll(dir, st);
-                Assert.True(File.Exists(htmlPath));
-                string html = File.ReadAllText(htmlPath);
-                Assert.Contains("夜间多工程计划", html);
-                Assert.Contains("3D_Blender_Demo", html);
-                Assert.Contains("Ins2D_AllTools", html);
-                Assert.Contains("11.40 MiB/时", html);
-            }
-            finally { try { Directory.Delete(dir, true); } catch { } }
         }
     }
 }

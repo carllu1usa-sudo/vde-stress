@@ -13,11 +13,39 @@ namespace VdeStress.Common
 
     public static class RunPlanAdvisor
     {
+        public const int MinDurationSeconds = 5, MaxDurationSeconds = 7 * 86400;
+
+        // Duration, warm-up, memory window.
+        private static int[][] Steps(string mode) =>
+            mode == "diagnose" ? new[] { new[] { 600, 120, 60 }, new[] { 1800, 300, 120 }, new[] { 3600, 600, 180 } }
+            : mode == "bisect" ? new[] { new[] { 60, 15, 15 }, new[] { 120, 30, 20 }, new[] { 180, 45, 30 }, new[] { 300, 60, 30 }, new[] { 600, 120, 60 } }
+            : mode == "reload-cycle" ? new[] { new[] { 600, 0, 30 }, new[] { 1800, 0, 30 }, new[] { 3600, 0, 30 }, new[] { 14400, 0, 30 } }
+            : new[] { new[] { 60, 10, 10 }, new[] { 600, 120, 60 }, new[] { 1800, 180, 120 }, new[] { 3600, 600, 180 }, new[] { 18000, 1200, 300 }, new[] { 28800, 1200, 300 } };
+
+        /// <summary>The durations offered as fixed choices.</summary>
+        public static int[] FixedDurations(string mode) => Array.ConvertAll(Steps(mode), s => s[0]);
+
+        /// <summary>Warm-up and memory window for any duration: those of the longest fixed choice that is not longer.</summary>
+        public static void Suggest(string mode, int durationS, out int warmupS, out int windowS)
+        {
+            var steps = Steps(mode);
+            var fit = Array.FindLast(steps, s => s[0] <= durationS);
+            warmupS = fit != null ? fit[1] : steps[0][1] == 0 ? 0 : Math.Max(1, durationS / 6);
+            windowS = fit != null ? fit[2] : Math.Max(2, Math.Min(steps[0][2], durationS / 6));
+        }
+
+        /// <summary>
+        /// Formal runs: time between the aligning garbage collection at the end of warm-up and the start of the measurement,
+        /// so that caches emptied by the collection fill up again unmeasured.
+        /// </summary>
+        public static double SettleSeconds(int durationS, int warmupS) =>
+            durationS <= 0 ? 0 : Math.Min(60.0, Math.Max(0, durationS - warmupS) * 0.1);
+
         public static RunPlan Describe(string mode, int durationS, int warmupS, int windowS, int bisectMaxSteps = 24)
         {
             var defaults = new StressConfig();
             var plan = new RunPlan();
-            int steadyS = Math.Max(0, durationS - warmupS);
+            int steadyS = Math.Max(0, durationS - warmupS - (mode == "bisect" || mode == "diagnose" ? 0 : (int)Math.Ceiling(SettleSeconds(durationS, warmupS))));
             plan.TrendWillBeEvaluated = steadyS >= defaults.TrendMinSpanSeconds
                 && steadyS / Math.Max(1, windowS) >= defaults.TrendMinWindows;
 
@@ -26,6 +54,13 @@ namespace VdeStress.Common
                 plan.CanAnswer = "哪些视觉工具被禁用后内存就不再增长。";
                 plan.CannotAnswer = "工具内部是哪段代码在泄漏；每轮只漏几 KB 的慢漏，短步长测不出来。";
                 plan.TimeCost = $"最多 {bisectMaxSteps} 步 × {Format(durationS)} = {Format((long)bisectMaxSteps * durationS)}，另加每步加载工程的时间";
+                return plan;
+            }
+            if (mode == "reload-cycle")
+            {
+                plan.CanAnswer = "每加载、关闭一次工程，进程里会不会留下没释放的内存或句柄；关闭一次通常能退回多少内存。";
+                plan.CannotAnswer = "工程一直开着、连续运行时内存涨不涨。那要用标准压测。";
+                plan.TimeCost = $"{Format(durationS)}，循环次数取决于加载一次要多久，至少要 {defaults.ReloadMinCycles} 次才下结论";
                 return plan;
             }
             if (mode == "diagnose")
@@ -54,6 +89,10 @@ namespace VdeStress.Common
             }
             return plan;
         }
+
+        /// <summary>Upper estimate, including loading, analysis and report.</summary>
+        public static long EstimateSeconds(string mode, int durationS, int bisectMaxSteps = 24) =>
+            mode == "bisect" ? (long)bisectMaxSteps * (durationS + 60) : durationS + (mode == "diagnose" ? 420 : 180);
 
         public static string Format(long sec)
         {

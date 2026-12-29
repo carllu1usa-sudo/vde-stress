@@ -115,6 +115,31 @@ namespace VdeStress.Tests
         }
 
         [Fact]
+        public void With_an_aligned_baseline_the_same_warmup_cache_leaves_the_native_leak_visible()
+        {
+            // Same project as above, but the end of warm-up was measured after a collection: the cache is already there.
+            var layers = new AttributionLayersReport
+            {
+                Checkpoints = new List<LayerCheckpoint>
+                {
+                    Cp("ColdStart", 80, 5, 20), Cp("PostLoad", 2300, 300, 350), Cp("WarmupEnd", 2708, 360, 420, true),
+                    Cp("Stage0_FormalEnd", 2860, 470, 540), Cp("Stage1_PostGc", 2735, 360, 420, true), Cp("Stage2b_PostClearAndGc", 130, 20, 60, true)
+                }
+            };
+            using var run = new SyntheticRun { LeakMiBPerHour = 5.4, Layers = layers };
+            var (s, html) = run.Analyze();
+            var b = s.AttributionLayers.Breakdown;
+            Assert.Contains("Native Leak", b.PrimarySuspectCategory);
+            Assert.Equal(27, b.NetPrivateGrowthSinceWarmupMiB, 3);
+            Assert.Equal(0, b.Bucket2_ManagedLiveGrowthMiB, 3);
+            Assert.Equal(27, b.NativeGrowthMiB.Value, 3);
+            // 10 MiB stay behind after closing, so at least 17 of the 27 went with the project.
+            Assert.Equal(17, b.BoundNativeGrowthLowMiB.Value, 3);
+            Assert.Equal(27, b.BoundNativeGrowthHighMiB.Value, 3);
+            Assert.Contains("17.0 到 27.0 MiB", html);
+        }
+
+        [Fact]
         public void Verified_bisect_counts_as_located()
         {
             using var run = new SyntheticRun

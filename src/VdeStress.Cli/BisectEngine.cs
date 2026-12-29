@@ -43,6 +43,8 @@ namespace VdeStress.Cli
             string ts = DateTime.Now.ToString("HHmmss");
             string shortLabel = (baseConfig.RunLabel ?? "b").Length > 16 ? baseConfig.RunLabel.Substring(0, 16) : (baseConfig.RunLabel ?? "b");
             string sessionDir = Path.Combine(outRoot, $"{ts}_bis_{shortLabel}");
+            // The short name carries no date, to keep the paths below it short.
+            for (int n = 2; Directory.Exists(sessionDir); n++) sessionDir = Path.Combine(outRoot, $"{ts}_bis_{shortLabel}_{n}");
             string attrDir = Path.Combine(sessionDir, "attribution");
             Directory.CreateDirectory(attrDir);
             if (!quiet) Console.WriteLine($"[会话] {sessionDir}");
@@ -82,8 +84,8 @@ namespace VdeStress.Cli
                 var (step, aborted) = RunTrial(baseConfig, sessionDir, label, targets, enabled, leafTools, report.Steps.Count + 1, quiet);
                 report.Steps.Add(step);
                 if (!quiet && step.ExecutionValid)
-                    Console.WriteLine($"[模式C - 步 {step.StepIndex}] {label}：每轮增长 {step.NetGrowthBytesPerRun:F0} B（{step.RunsCompleted} 轮）");
-                return new BisectTrial { BytesPerRun = step.NetGrowthBytesPerRun, Valid = step.ExecutionValid, Aborted = aborted };
+                    Console.WriteLine($"[模式C - 步 {step.StepIndex}] {label}：每轮增长 {step.NetGrowthBytesPerRun:F0} B{(step.StandardErrorBytesPerRun > 0 ? $" ± {2 * step.StandardErrorBytesPerRun:F0}" : "")}（{step.RunsCompleted} 轮）");
+                return Trial(step, aborted);
             }
 
             var search = new BisectSearch(
@@ -139,7 +141,7 @@ namespace VdeStress.Cli
                     // Without per-tool callbacks this run was not disturbed by recording, so it is a valid baseline.
                     var step = BuildStepFromSummary(1, "全部启用", leafTools, new List<string>(), new List<string>(), c1Cfg, c1Summary, baseConfig.BisectLeakRateThresholdBytesPerRun);
                     report.Steps.Add(step);
-                    search.ReuseBaseline(new BisectTrial { BytesPerRun = step.NetGrowthBytesPerRun, Valid = step.ExecutionValid });
+                    search.ReuseBaseline(Trial(step, false));
                     if (!quiet) Console.WriteLine("[模式C] 当前 SDK 没有单工具回调，这次运行直接用作基线。");
                 }
             }
@@ -148,6 +150,7 @@ namespace VdeStress.Cli
             report.StrategyUsed = hints != null && hints.Count > 0 ? "PathC1_Hints_Then_Bisect" : "PathC2_DependencyAwareBisect";
             report.BaselineRateBytesPerRun = found.BaselineRate;
             report.FrameworkRateBytesPerRun = found.FrameworkRate;
+            report.ResolutionBytesPerRun = found.Resolution;
             report.FrameworkLevelLeakDetected = found.Outcome == BisectOutcome.FrameworkLeak;
             report.SuspectDetails = found.Suspects;
             report.SuspectedTools = found.Suspects.Select(x => x.ToolPath).ToList();
@@ -162,6 +165,9 @@ namespace VdeStress.Cli
             return (found.ExitCode, sessionDir, report);
         }
 
+        private static BisectTrial Trial(BisectStepRecord s, bool aborted) =>
+            new BisectTrial { BytesPerRun = s.NetGrowthBytesPerRun, StandardError = s.StandardErrorBytesPerRun, Valid = s.ExecutionValid, Aborted = aborted };
+
         private static StressConfig TrialConfig(StressConfig baseConfig, string sessionDir, string label, List<string> disabled)
         {
             var c = CloneConfig(baseConfig);
@@ -175,6 +181,7 @@ namespace VdeStress.Cli
             c.BisectStrategy = "bisect";
             // Trials compare post-GC private bytes; tracing would only slow them down.
             c.UseEtwNativeTracking = false;
+            c.GrowthProbes = true;
             c.UseClrMdManagedDiff = false;
             c.DisabledToolPaths = (baseConfig.DisabledToolPaths ?? new List<string>()).Concat(disabled).ToList();
             return c;
@@ -263,9 +270,18 @@ namespace VdeStress.Cli
             }
 
             step.NetGrowthBytesPerRun = (s1.PrivateBytes - warm.PrivateBytes) / (double)postWarmRuns;
+            string probesPath = Path.Combine(summary.RunDir ?? "", "attribution", GrowthProbe.FileName);
+            var rate = File.Exists(probesPath) ? GrowthRate.From(Utilities.FromJson<List<GrowthProbe>>(File.ReadAllText(probesPath, Encoding.UTF8))) : null;
+            if (rate != null)
+            {
+                step.NetGrowthBytesPerRun = rate.BytesPerRun;
+                step.StandardErrorBytesPerRun = rate.StandardError;
+                step.ManagedBytesPerRun = rate.ManagedBytesPerRun;
+                step.HandleDeltaPerRun = Math.Max(0, rate.HandlesPerRun);
+            }
             // A handle leak barely shows in private bytes; give it a weight so that the same search can find it.
             if (step.HandleDeltaPerRun >= 0.5) step.NetGrowthBytesPerRun += step.HandleDeltaPerRun * 8192.0;
-            step.ExceedsThreshold = step.ExecutionValid && step.NetGrowthBytesPerRun >= thresholdBytesPerRun;
+            step.ExceedsThreshold = step.ExecutionValid && step.NetGrowthBytesPerRun >= Math.Max(thresholdBytesPerRun, BisectSearch.Sigmas * step.StandardErrorBytesPerRun);
             return step;
         }
 

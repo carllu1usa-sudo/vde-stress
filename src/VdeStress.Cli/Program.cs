@@ -81,10 +81,10 @@ namespace VdeStress.Cli
                         return CmdRun(opts, "formal");
                     case "diagnose":
                         return CmdRun(opts, "diagnose");
+                    case "reload-cycle":
+                        return CmdReload(opts);
                     case "bisect":
                         return CmdBisect(opts);
-                    case "schedule":
-                        return CmdSchedule(opts);
                     case "status":
                         return CmdStatus(opts);
                     case "stop":
@@ -93,6 +93,10 @@ namespace VdeStress.Cli
                         return CmdAnalyze(opts);
                     case "compare":
                         return CmdCompare(opts);
+                    case "calibrate":
+                        return CmdCalibrate(opts);
+                    case "queue":
+                        return CmdQueue(opts);
                     case "verify-mock":
                         return CmdVerifyMock(opts);
                     default:
@@ -146,6 +150,7 @@ namespace VdeStress.Cli
             if (opts.ContainsKey("allow-concurrent")) cfg.AllowConcurrent = true;
             if (opts.ContainsKey("strict-child-exception")) cfg.StrictChildExceptionWhenAccept = true;
             if (opts.ContainsKey("fail-on-warn")) cfg.FailOnWarn = true;
+            if (opts.ContainsKey("no-baseline-gc")) cfg.AlignBaseline = false;
 
             if (string.IsNullOrWhiteSpace(cfg.RunLabel) && !string.IsNullOrWhiteSpace(cfg.ProjectPath))
                 cfg.RunLabel = Path.GetFileNameWithoutExtension(cfg.ProjectPath);
@@ -195,6 +200,22 @@ namespace VdeStress.Cli
             return rc;
         }
 
+        private static int CmdReload(Dictionary<string, string> opts)
+        {
+            var cfg = LoadOrBuildConfig(opts, "reload");
+            if (!opts.ContainsKey("config"))
+            {
+                if (!opts.ContainsKey("duration")) cfg.DurationSeconds = 1800;
+                cfg.WarmupSeconds = 0;
+                cfg.WarmupIterations = 0;
+            }
+            if (opts.TryGetValue("cycles", out var c) && int.TryParse(c, out int cycles) && cycles > 0) cfg.ReloadMaxCycles = cycles;
+            if (opts.TryGetValue("runs-per-cycle", out var r) && int.TryParse(r, out int runs) && runs > 0) cfg.ReloadRunsPerCycle = runs;
+            if (opts.TryGetValue("allowed-residue", out var a) && double.TryParse(a, NumberStyles.Float, CultureInfo.InvariantCulture, out double allowed) && allowed > 0) cfg.ReloadAllowedMiBPerCycle = allowed;
+            var (rc, _, _) = RunOrchestrator.ExecuteRun(cfg, quiet: false);
+            return rc;
+        }
+
         private static int CmdBisect(Dictionary<string, string> opts)
         {
             var cfg = LoadOrBuildConfig(opts, "bisect");
@@ -204,19 +225,6 @@ namespace VdeStress.Cli
                 Console.WriteLine($"[模式C完成] {rep.SummaryChinese}");
                 Console.WriteLine($"[报告] {Path.Combine(dir, "analysis", "report.html")}");
             }
-            return rc;
-        }
-
-        private static int CmdSchedule(Dictionary<string, string> opts)
-        {
-            if (!opts.TryGetValue("plan", out string planPath) || !File.Exists(planPath))
-            {
-                Console.Error.WriteLine("缺少有效的 --plan <plan.json> 计划文件。");
-                return ExitCodes.PreflightError;
-            }
-            var plan = Utilities.FromJson<ScheduledTaskPlan>(File.ReadAllText(planPath, Encoding.UTF8));
-            opts.TryGetValue("out", out string outOverride);
-            var (rc, _, _) = ScheduleRunner.Execute(plan, outOverride, quiet: false);
             return rc;
         }
 
@@ -255,26 +263,15 @@ namespace VdeStress.Cli
                 return 0;
             }
 
-            // Flag the top-level run/schedule directory first so no next step or task starts.
-            File.WriteAllText(Path.Combine(runDir, "stop.flag"), DateTime.UtcNow.ToString("o"));
-
-            // If this is a scheduled batch session, drill into its newest active task folder under \tasks.
-            string liveDir = runDir;
-            string tasksDir = Path.Combine(runDir, "tasks");
-            if (File.Exists(Path.Combine(runDir, "schedule-status.json")) && Directory.Exists(tasksDir))
-            {
-                liveDir = new DirectoryInfo(tasksDir).GetDirectories().OrderByDescending(d => d.CreationTimeUtc).FirstOrDefault()?.FullName ?? runDir;
-                if (liveDir != runDir) File.WriteAllText(Path.Combine(liveDir, "stop.flag"), DateTime.UtcNow.ToString("o"));
-            }
-
             // A bisect session runs a series of trials under \t; the newest one is the live one.
-            string trials = Path.Combine(liveDir, "t");
+            string liveDir = runDir;
+            string trials = Path.Combine(runDir, "t");
             if (Directory.Exists(trials))
-            {
-                string trialDir = new DirectoryInfo(trials).GetDirectories().OrderByDescending(d => d.CreationTimeUtc).FirstOrDefault()?.FullName ?? liveDir;
-                if (trialDir != liveDir) File.WriteAllText(Path.Combine(trialDir, "stop.flag"), DateTime.UtcNow.ToString("o"));
-                liveDir = trialDir;
-            }
+                liveDir = new DirectoryInfo(trials).GetDirectories().OrderByDescending(d => d.CreationTimeUtc).FirstOrDefault()?.FullName ?? runDir;
+
+            // Flag files first: they cover the phases in which no shared memory exists yet (inspection, copying, between trials).
+            File.WriteAllText(Path.Combine(runDir, "stop.flag"), DateTime.UtcNow.ToString("o"));
+            if (liveDir != runDir) File.WriteAllText(Path.Combine(liveDir, "stop.flag"), DateTime.UtcNow.ToString("o"));
 
             string mmfName = "";
             int hostPid = 0;
@@ -433,6 +430,87 @@ namespace VdeStress.Cli
             return 0;
         }
 
+        private static int CmdCalibrate(Dictionary<string, string> opts)
+        {
+            if (!opts.TryGetValue("runs", out string root) || !Directory.Exists(root))
+            {
+                Console.Error.WriteLine("请用 --runs 指定存放多次标准压测结果的目录。");
+                return ExitCodes.PreflightError;
+            }
+            bool any = false;
+            foreach (var (project, runs, skipped) in NoiseCalibration.Collect(root))
+            {
+                string note = skipped > 0 ? $"（另有 {skipped} 次太短或没有内存数据，未计入）" : "";
+                if (runs.Count < NoiseCalibration.MinRuns)
+                {
+                    Console.WriteLine($"{project}：可用的标准压测只有 {runs.Count} 次{note}，至少需要 {NoiseCalibration.MinRuns} 次");
+                    continue;
+                }
+                any = true;
+                Console.WriteLine(NoiseCalibration.From(project, runs).Describe() + (note.Length > 0 ? "\n  " + note : ""));
+            }
+            if (!any) Console.WriteLine("没有可以标定的数据。用 queue 把同一个没有泄漏的工程连续压测 5 次以上，再运行本命令。");
+            return any ? ExitCodes.Pass : ExitCodes.Warn;
+        }
+
+        private static int CmdQueue(Dictionary<string, string> opts)
+        {
+            if (!opts.TryGetValue("plan", out string plan) || !File.Exists(plan))
+            {
+                Console.Error.WriteLine("用 --plan 指定计划文件。" + (string.IsNullOrEmpty(plan) ? "" : "找不到：" + plan));
+                return ExitCodes.PreflightError;
+            }
+            if (opts.TryGetValue("stop", out string how))
+            {
+                if (!QueueState.Load(plan).Active) { Console.WriteLine("这份计划没有在运行。"); return 0; }
+                string cmd = how == "true" || how == "now" ? QueueFiles.Stop : how;
+                if (cmd != QueueFiles.Stop && cmd != QueueFiles.StopAfterCurrent && cmd != QueueFiles.Skip)
+                {
+                    Console.Error.WriteLine("--stop 只能是 now、after-current 或 skip。");
+                    return ExitCodes.PreflightError;
+                }
+                QueueFiles.Request(plan, cmd);
+                Console.WriteLine(cmd == QueueFiles.Skip ? "已请求跳过当前任务。" : cmd == QueueFiles.Stop ? "已请求停止，当前任务会保存已有数据。" : "当前任务跑完后停止。");
+                return 0;
+            }
+            DateTime? startUtc = null;
+            if (opts.TryGetValue("start-at", out string at))
+            {
+                if (!QueueFiles.TryParseStart(at, DateTime.Now, out var local))
+                {
+                    Console.Error.WriteLine("--start-at 的写法是 22:30 或 \"2026-01-31 22:30\"。");
+                    return ExitCodes.PreflightError;
+                }
+                startUtc = local.ToUniversalTime();
+            }
+
+            string exe = Process.GetCurrentProcess().MainModule.FileName;
+            string dir = AppDomain.CurrentDomain.BaseDirectory;
+            // "MainModule" is the runtime itself on Mono.
+            if (!Path.GetFileName(exe).Equals("vde-stress.exe", StringComparison.OrdinalIgnoreCase)) exe = Path.Combine(dir, "vde-stress.exe");
+            var runner = new QueueRunner(plan,
+                (args, log) =>
+                {
+                    using (var p = Process.Start(new ProcessStartInfo(exe, $"{args} --log-file {RunProcess.Quote(log)}") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = dir }))
+                        return (p.Id, p.StartTime.ToUniversalTime());
+                },
+                RunProcess.IsAlive,
+                runDir => CmdStop(new Dictionary<string, string> { ["run-dir"] = runDir }),
+                pid => Win32Native.KillProcessTree(pid),
+                Console.WriteLine);
+            Console.CancelKeyPress += (s, e) => { e.Cancel = true; runner.Interrupt(); };
+
+            // Also between tasks and while waiting for the start time.
+            Win32Native.SetThreadExecutionState(Win32Native.EXECUTION_STATE.ES_CONTINUOUS | Win32Native.EXECUTION_STATE.ES_SYSTEM_REQUIRED);
+            try { return runner.Run(startUtc, opts.ContainsKey("restart")); }
+            catch (Newtonsoft.Json.JsonException ex)
+            {
+                Console.Error.WriteLine("计划文件格式不对：" + ex.Message);
+                return ExitCodes.PreflightError;
+            }
+            finally { Win32Native.SetThreadExecutionState(Win32Native.EXECUTION_STATE.ES_CONTINUOUS); }
+        }
+
         private static int CmdVerifyMock(Dictionary<string, string> opts)
         {
             string outDir = opts.TryGetValue("out", out string o) ? o : Path.Combine(Directory.GetCurrentDirectory(), "mock-verification-runs");
@@ -448,11 +526,15 @@ namespace VdeStress.Cli
                          [--allowed-growth <MiB/时，默认 1>] [--fail-on-warn] [--log-file <path>]
   vde-stress diagnose    --project <tolb> [--duration 2400] [--warmup 300] [--from-run <dir>] [--symbol-path <pdb>]
   vde-stress bisect      --project <tolb> [--strategy auto|timeline|bisect] [--step-seconds 300] [--from-run <dir>]
-  vde-stress schedule    --plan <plan.json> [--out <dir>] [--log-file <path>]
+  vde-stress reload-cycle --project <tolb> [--duration 1800] [--cycles <次数>] [--runs-per-cycle 3]
+                         [--allowed-residue <MiB/次，默认 0.5>]   反复加载和关闭工程，看每次留下多少内存
+  vde-stress queue       --plan <json> [--start-at 22:30] [--restart]   按计划逐个测试多个工程，已完成的不重复
+  vde-stress queue       --plan <json> --stop now|after-current|skip
   vde-stress status      --run-dir <dir>
   vde-stress stop        --run-dir <dir> [--force]
   vde-stress analyze     --run-dir <dir> [--tolerance <float>] [--slow-ms <ms>] [--warmup-s <s>] [--window-s <s>]
   vde-stress compare     --base <dirA> --target <dirB>
+  vde-stress calibrate   --runs <dir>   同一个好工程压测多次后，看本机波动有多大、允许值该设多少
   vde-stress verify-mock [--out <dir>]
 
 退出码: 0=PASS（时间太短时可能未评价泄漏，见报告；加 --fail-on-warn 则返回 2）, 1=WARN（含证据不足）, 2=FAIL, 3=PREFLIGHT_ERROR, 4=USER_ABORTED, 5=WATCHDOG_KILLED, 10=DIAG_COMPLETED, 11=DIAG_PARTIAL");

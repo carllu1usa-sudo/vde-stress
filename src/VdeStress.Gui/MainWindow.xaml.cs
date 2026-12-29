@@ -22,12 +22,8 @@ namespace VdeStress.Gui
     /// <summary>Navigation, set-up page and settings. The live run is in MainWindow.Run.cs, the history in MainWindow.History.cs.</summary>
     public partial class MainWindow : FluentWindow
     {
-        private static readonly Dictionary<string, RunLength[]> Presets = new Dictionary<string, RunLength[]>
-        {
-            ["run"] = new[] { new RunLength(60, 10, 10), new RunLength(600, 120, 60), new RunLength(1800, 180, 120), new RunLength(3600, 600, 180), new RunLength(18000, 1200, 300), new RunLength(28800, 1200, 300) },
-            ["diagnose"] = new[] { new RunLength(600, 120, 60), new RunLength(1800, 300, 120), new RunLength(3600, 600, 180) },
-            ["bisect"] = new[] { new RunLength(60, 15, 15), new RunLength(120, 30, 20), new RunLength(180, 45, 30), new RunLength(300, 60, 30), new RunLength(600, 120, 60) }
-        };
+        private static readonly Dictionary<string, RunLength[]> Presets =
+            RunModes.All.ToDictionary(m => m, m => RunPlanAdvisor.FixedDurations(m).Select(d => RunLength.For(m, d)).ToArray());
 
         private readonly GuiSettings _cfg;
         private readonly bool _preview = !string.IsNullOrEmpty(App.CapturePreviewDir);
@@ -46,8 +42,8 @@ namespace VdeStress.Gui
             _poll.Tick += (s, e) => PollRun();
 
             TxtProject.Text = _cfg.ProjectPath;
-            (_cfg.Mode == "diagnose" ? OptDiagnose : _cfg.Mode == "bisect" ? OptBisect : OptRun).IsChecked = true;
-            InitSchedulePage();
+            ModeOption(_cfg.Mode).IsChecked = true;
+            LoadPlan();
             _loading = false;
             RefreshChrome();
             RefreshSetup();
@@ -67,14 +63,13 @@ namespace VdeStress.Gui
         private void ShowPage()
         {
             bool run = TabRun.IsChecked == true;
-            bool sched = TabSchedule.IsChecked == true;
             PageSetup.Visibility = Show(run && !_showLive);
             PageLive.Visibility = Show(run && _showLive);
-            PageSchedule.Visibility = Show(sched);
+            PageQueue.Visibility = Show(TabQueue.IsChecked == true);
             PageHistory.Visibility = Show(TabHistory.IsChecked == true);
+            if (TabQueue.IsChecked == true) RefreshQueue();
             PageSettings.Visibility = Show(TabSettings.IsChecked == true);
             if (TabHistory.IsChecked == true) RefreshHistory();
-            if (sched) RefreshSchedulePage();
             if (run && !_showLive) RefreshSetup();
         }
 
@@ -102,6 +97,9 @@ namespace VdeStress.Gui
         }
 
         // ---------------------------------------------------------------- set-up page
+
+        private RadioButton ModeOption(string mode) =>
+            mode == "diagnose" ? OptDiagnose : mode == "bisect" ? OptBisect : mode == "reload-cycle" ? OptReload : OptRun;
 
         private RunLength Length => _cfg.LengthFor(_cfg.Mode);
 
@@ -137,21 +135,20 @@ namespace VdeStress.Gui
 
             TxtLengthTitle.Text = mode == "bisect" ? "每一步跑多久" : "跑多久";
             PanelLengths.Children.Clear();
-            var presets = Presets[mode].ToList();
-            if (!presets.Any(p => Same(p, len))) presets.Add(len);
-            foreach (var p in presets)
+            RadioButton Choice(string text, RunLength p, bool on)
             {
-                bool custom = !Presets[mode].Any(x => Same(x, p));
-                var rb = new RadioButton
-                {
-                    Style = (Style)FindResource("ChoiceStyle"),
-                    Content = RunPlanAdvisor.Format(p.DurationSeconds) + (custom ? "（自定义）" : ""),
-                    IsChecked = Same(p, len),
-                    ToolTip = $"预热 {RunPlanAdvisor.Format(p.WarmupSeconds)}，每 {RunPlanAdvisor.Format(p.WindowSeconds)} 取一次内存最低点"
-                };
-                rb.Checked += (s, e) => SetLength(p);
+                var rb = new RadioButton { Style = (Style)FindResource("ChoiceStyle"), Content = text, IsChecked = on, ToolTip = LengthDetail(mode, p) };
                 PanelLengths.Children.Add(rb);
+                return rb;
             }
+            foreach (var p in Presets[mode]) Choice(RunPlanAdvisor.Format(p.DurationSeconds), p, Same(p, len)).Checked += (s, e) => SetLength(p);
+            bool custom = !Presets[mode].Any(p => Same(p, len));
+            // Click, not Checked: a custom length that is already selected can be opened again and changed.
+            Choice(custom ? "自定义：" + RunPlanAdvisor.Format(len.DurationSeconds) : "自定义…", custom ? len : null, custom).Click += async (s, e) =>
+            {
+                if (await AskLengthAsync(mode, len, "自定义时长") is RunLength own) SetLength(own);
+                else RefreshSetup();
+            };
 
             var plan = RunPlanAdvisor.Describe(mode, len.DurationSeconds, len.WarmupSeconds, len.WindowSeconds);
             TxtCan.Text = plan.CanAnswer;
@@ -172,10 +169,13 @@ namespace VdeStress.Gui
             PanelGuard.Visibility = Show(guard.Length > 0);
             BtnElevate.Visibility = Show(elevate);
 
-            BtnStart.IsEnabled = ProjectReady && _run == null;
-            BtnAddToSchedule.IsEnabled = ProjectReady && !IsScheduleRunning;
-            TxtStartHint.Text = _run != null ? "有测试正在运行。" : !ProjectReady ? "先选择工程。" : $"结果保存到 {_cfg.OutputRoot}";
+            BtnStart.IsEnabled = ProjectReady && _run == null && !_queue.Active;
+            BtnToQueue.IsEnabled = ProjectReady;
+            TxtStartHint.Text = _queue.Active ? "计划正在运行，可以把这一项加进去排队。" : _run != null ? "有测试正在运行。" : !ProjectReady ? "先选择工程。" : $"结果保存到 {_cfg.OutputRoot}";
         }
+
+        private static string LengthDetail(string mode, RunLength p) =>
+            p == null || mode == "reload-cycle" ? null : $"预热 {RunPlanAdvisor.Format(p.WarmupSeconds)}，每 {RunPlanAdvisor.Format(p.WindowSeconds)} 取一次内存最低点";
 
         private static bool Same(RunLength a, RunLength b) =>
             a.DurationSeconds == b.DurationSeconds && a.WarmupSeconds == b.WarmupSeconds && a.WindowSeconds == b.WindowSeconds;
@@ -217,30 +217,25 @@ namespace VdeStress.Gui
             if (dlg.ShowDialog(this) == true) SetProject(dlg.FileName);
         }
 
-        private static string[] DroppedProjects(DragEventArgs e) =>
-            (e.Data.GetData(DataFormats.FileDrop) as string[])?.Where(f => f.EndsWith(".tolb", StringComparison.OrdinalIgnoreCase)).ToArray() ?? Array.Empty<string>();
+        private static string DroppedProject(DragEventArgs e) =>
+            (e.Data.GetData(DataFormats.FileDrop) as string[])?.FirstOrDefault(f => f.EndsWith(".tolb", StringComparison.OrdinalIgnoreCase));
 
         private void OnWindowDragOver(object sender, DragEventArgs e)
         {
-            e.Effects = DroppedProjects(e).Length > 0 ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Effects = DroppedProject(e) != null ? DragDropEffects.Copy : DragDropEffects.None;
             e.Handled = true;
         }
 
         private void OnWindowDrop(object sender, DragEventArgs e)
         {
-            var files = DroppedProjects(e);
-            if (files.Length == 0) return;
-            if (TabSchedule.IsChecked == true || files.Length > 1)
+            var files = (e.Data.GetData(DataFormats.FileDrop) as string[]) ?? new string[0];
+            // Several projects at once can only be meant for the plan.
+            if (TabQueue.IsChecked == true || files.Count(f => f.EndsWith(".tolb", StringComparison.OrdinalIgnoreCase)) > 1)
             {
-                if (!IsScheduleRunning)
-                {
-                    AddProjectsToSchedule(files);
-                    TabSchedule.IsChecked = true;
-                    ShowPage();
-                }
-                return;
+                AddToPlan(files);
+                TabQueue.IsChecked = true;
             }
-            SetProject(files[0]);
+            else if (DroppedProject(e) is string p) SetProject(p);
         }
 
         // ---------------------------------------------------------------- read-only inspection
@@ -275,7 +270,7 @@ namespace VdeStress.Gui
         private void BuildSettingsPage()
         {
             Section("时间");
-            Row("总时长", "工具定位时是每一步的时长。跟随“测试”页当前选中的目的。", Number(() => Length.DurationSeconds, v => Length.DurationSeconds = (int)v, 5, 172800, "秒"));
+            Row("总时长", "工具定位时是每一步的时长。跟随“测试”页当前选中的目的。", Number(() => Length.DurationSeconds, v => Length.DurationSeconds = (int)v, RunPlanAdvisor.MinDurationSeconds, RunPlanAdvisor.MaxDurationSeconds, "秒"));
             Row("预热", "预热期的数据不计入内存趋势。", Number(() => Length.WarmupSeconds, v => Length.WarmupSeconds = (int)v, 1, 7200, "秒"));
             Row("内存窗口", "每个窗口取一次最低点。应比垃圾回收的间隔长。", Number(() => Length.WindowSeconds, v => Length.WindowSeconds = (int)v, 2, 3600, "秒"));
             Row("采样间隔", "", Number(() => _cfg.SampleMs, v => _cfg.SampleMs = (int)v, 200, 10000, "毫秒"));
@@ -376,7 +371,7 @@ namespace VdeStress.Gui
 
         protected override void OnClosing(CancelEventArgs e)
         {
-            if (_run != null && !_closeConfirmed && !_preview)
+            if ((_run != null || _queue.Active) && !_closeConfirmed && !_preview)
             {
                 e.Cancel = true;
                 Dispatcher.BeginInvoke(new Action(async () => await AskBeforeCloseAsync()));
@@ -386,18 +381,23 @@ namespace VdeStress.Gui
 
         private async Task AskBeforeCloseAsync()
         {
+            bool queue = _queue.Active;
             var box = new MessageBox
             {
-                Title = "测试还在运行",
-                Content = new TextBlock { Text = "可以关掉窗口让它在后台跑完，下次打开时会自动接上。\n也可以现在停止，已有数据会保存并生成报告。", TextWrapping = TextWrapping.Wrap },
+                Title = queue ? "计划还在运行" : "测试还在运行",
+                Content = new TextBlock { Text = (queue ? "可以关掉窗口，剩下的任务会在后台按顺序跑完，下次打开时会自动接上。不要注销或关机。" : "可以关掉窗口让它在后台跑完，下次打开时会自动接上。") + "\n也可以现在停止，已有数据会保存并生成报告。", TextWrapping = TextWrapping.Wrap },
                 PrimaryButtonText = "后台继续",
-                SecondaryButtonText = "停止测试",
+                SecondaryButtonText = queue ? "停止计划" : "停止测试",
                 CloseButtonText = "取消",
                 Owner = this
             };
             var ans = await box.ShowDialogAsync();
             if (ans == MessageBoxResult.None) return;
-            if (ans == MessageBoxResult.Secondary) await RequestStopAsync(false);
+            if (ans == MessageBoxResult.Secondary)
+            {
+                if (queue) QueueFiles.Request(GuiSettings.PlanPath, QueueFiles.Stop);
+                else await RequestStopAsync(false);
+            }
             _closeConfirmed = true;
             Close();
         }

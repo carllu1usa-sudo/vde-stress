@@ -23,7 +23,7 @@
         <Border Grid.Row="1" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1">
             <DockPanel Margin="32,0,22,0" LastChildFill="False">
                 <RadioButton x:Name="TabRun" DockPanel.Dock="Left" Style="{StaticResource TabStyle}" Content="测试" IsChecked="True" Checked="Tab_Checked" />
-                <RadioButton x:Name="TabSchedule" DockPanel.Dock="Left" Style="{StaticResource TabStyle}" Content="计划" Checked="Tab_Checked" />
+                <RadioButton x:Name="TabQueue" DockPanel.Dock="Left" Style="{StaticResource TabStyle}" Content="计划" Checked="Tab_Checked" />
                 <RadioButton x:Name="TabHistory" DockPanel.Dock="Left" Style="{StaticResource TabStyle}" Content="历史" Checked="Tab_Checked" />
                 <RadioButton x:Name="TabSettings" DockPanel.Dock="Left" Style="{StaticResource TabStyle}" Content="设置" Checked="Tab_Checked" />
                 <ui:Button x:Name="BtnTheme" DockPanel.Dock="Right" Appearance="Transparent" BorderThickness="0" Padding="8,5" Click="BtnTheme_Click" VerticalAlignment="Center" />
@@ -69,6 +69,12 @@
                                 <TextBlock Style="{StaticResource Muted}" Margin="0,2,0,0" Text="工具定位。在工程副本上逐组禁用工具，反复试跑。" />
                             </StackPanel>
                         </RadioButton>
+                        <RadioButton x:Name="OptReload" GroupName="Mode" Tag="reload-cycle" Style="{StaticResource OptionStyle}" BorderThickness="0,1,0,0" Checked="Mode_Checked">
+                            <StackPanel>
+                                <TextBlock Text="反复切换工程，内存能不能退干净" FontWeight="SemiBold" />
+                                <TextBlock Style="{StaticResource Muted}" Margin="0,2,0,0" Text="反复加载。加载、跑几轮、关闭，循环多次，看每次关闭后剩下多少。" />
+                            </StackPanel>
+                        </RadioButton>
                     </StackPanel>
                 </Border>
 
@@ -100,8 +106,8 @@
 
                 <StackPanel Orientation="Horizontal" Margin="0,24,0,0">
                     <ui:Button x:Name="BtnStart" Appearance="Primary" Content="开始" MinWidth="128" Height="38" FontSize="15" Click="BtnStart_Click" />
-                    <ui:Button x:Name="BtnAddToSchedule" Content="加入计划" Height="38" Margin="10,0,0,0" Click="BtnAddToSchedule_Click"
-                               ToolTip="把当前选中的工程、测试目的和时长作为一项任务加入“计划”队列" />
+                    <ui:Button x:Name="BtnToQueue" Content="加入计划" Height="38" FontSize="15" Margin="8,0,0,0" Click="BtnToQueue_Click"
+                               ToolTip="按上面的设置加到“计划”里，与其他工程排队逐个运行" />
                     <TextBlock x:Name="TxtStartHint" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="16,0,0,0" />
                 </StackPanel>
             </StackPanel>
@@ -158,83 +164,34 @@
             </StackPanel>
         </ScrollViewer>
 
-        <!-- ============ 计划任务 ============ -->
-        <ScrollViewer Focusable="False" x:Name="PageSchedule" Grid.Row="2" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-            <StackPanel MaxWidth="1000" Margin="32,22,32,30">
-                <DockPanel Margin="0,0,0,12">
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                        <ui:Button x:Name="BtnSchedAddFiles" Content="添加工程…" Click="BtnSchedAddFiles_Click"
-                                   ToolTip="可一次多选多个 .tolb 工程加入队列，也支持直接把文件拖进窗口" />
-                        <ui:Button x:Name="BtnSchedAddMock" Content="添加模拟项" Margin="8,0,0,0" Click="BtnSchedAddMock_Click"
-                                   ToolTip="添加内置模拟工程任务，便于不依赖 VDE 快速演练队列" />
-                        <ui:Button x:Name="BtnSchedClear" Content="清空" Margin="8,0,0,0" Click="BtnSchedClear_Click" />
-                    </StackPanel>
-                    <StackPanel>
-                        <TextBlock Style="{StaticResource Heading}" Text="计划任务（逐个顺序运行）" Margin="0,0,0,3" />
-                        <TextBlock x:Name="TxtSchedSummary" Style="{StaticResource Muted}" />
-                    </StackPanel>
-                </DockPanel>
-
-                <!-- 计划排程选项 -->
-                <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="7" Padding="16,11" Margin="0,0,0,14">
-                    <WrapPanel VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,22,2">
-                            <TextBlock Text="计划名称" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                            <ui:TextBox x:Name="TxtSchedName" Width="150" ClearButtonEnabled="False" TextChanged="ScheduleOption_Changed" />
-                        </StackPanel>
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,22,2">
-                            <CheckBox x:Name="ChkSchedTimed" Content="定时开始" VerticalAlignment="Center" Click="ScheduleOption_Changed" />
-                            <ui:TextBox x:Name="TxtSchedStartAt" Width="138" Margin="8,0,0,0" ClearButtonEnabled="False"
-                                        PlaceholderText="如 22:30" ToolTip="支持 HH:mm（如 22:30）或 yyyy-MM-dd HH:mm"
-                                        TextChanged="ScheduleOption_Changed" />
-                        </StackPanel>
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,22,2">
-                            <TextBlock Text="任务间隔" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                            <ui:NumberBox x:Name="NumSchedCooldown" Width="130" Minimum="0" Maximum="600" SmallChange="5" MaxDecimalPlaces="0" ClearButtonEnabled="False" ValueChanged="NumSchedCooldown_ValueChanged" />
-                            <TextBlock Text="秒" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="6,0,0,0" />
-                        </StackPanel>
-                        <CheckBox x:Name="ChkSchedStopOnFail" Content="某项失败时中止后续" VerticalAlignment="Center" Margin="0,2,0,2" Click="ScheduleOption_Changed" />
-                    </WrapPanel>
-                </Border>
-
-                <!-- 运行状态条（运行中或完成后显示） -->
-                <Border x:Name="PanelSchedLive" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="7" Padding="16,13" Margin="0,0,0,14" Visibility="Collapsed">
-                    <StackPanel>
-                        <DockPanel>
-                            <TextBlock x:Name="TxtSchedLiveStep" DockPanel.Dock="Right" Style="{StaticResource Muted}" VerticalAlignment="Center" />
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <ContentControl x:Name="SchedHeadIcon" Focusable="False" VerticalAlignment="Center" Margin="0,0,10,0" />
-                                <TextBlock x:Name="TxtSchedLiveHead" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </DockPanel>
-                        <TextBlock x:Name="TxtSchedLiveDetail" Style="{StaticResource Muted}" Margin="0,6,0,0" />
-                        <ProgressBar x:Name="BarSchedProgress" Height="4" Maximum="100" Margin="0,10,0,0" />
-                    </StackPanel>
-                </Border>
-
-                <!-- 任务队列列表 -->
-                <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="7" Padding="14,4">
-                    <StackPanel x:Name="PanelScheduleTasks" />
-                </Border>
-
-                <!-- 底部主操作条 -->
-                <StackPanel Orientation="Horizontal" Margin="0,18,0,0">
-                    <ui:Button x:Name="BtnSchedStart" Appearance="Primary" Content="开始计划" MinWidth="128" Height="38" FontSize="15" Click="BtnSchedStart_Click" />
-                    <ui:Button x:Name="BtnSchedStop" Content="停止计划" MinWidth="108" Height="38" Margin="10,0,0,0" Visibility="Collapsed" Click="BtnSchedStop_Click" />
-                    <ui:Button x:Name="BtnSchedForce" Content="强制结束" Height="38" Margin="8,0,0,0" Visibility="Collapsed" Click="BtnForce_Click" />
-                    <ui:Button x:Name="BtnSchedReport" Appearance="Primary" Content="打开汇总报告" Height="38" Margin="10,0,0,0" Visibility="Collapsed" Click="BtnSchedReport_Click" />
-                    <ui:Button x:Name="BtnSchedFolder" Content="打开文件夹" Height="38" Margin="8,0,0,0" Visibility="Collapsed" Click="BtnSchedFolder_Click" />
-                    <TextBlock x:Name="TxtSchedHint" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="16,0,0,0" />
+        <!-- ============ 计划 ============ -->
+        <DockPanel x:Name="PageQueue" Grid.Row="2" Visibility="Collapsed" MaxWidth="1000" Margin="32,22,32,0">
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,14,0">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <ui:Button x:Name="BtnQueueReport" Content="汇总报告" Margin="0,0,8,0" Click="BtnQueueReport_Click" ToolTip="所有任务的结论和主要数字放在一页里" />
+                    <ui:Button x:Name="BtnQueueLast" Content="跑完当前这项后停" Margin="0,0,8,0" Click="BtnQueueLast_Click" />
+                    <ui:Button x:Name="BtnQueueStop" Content="停止计划" Click="BtnQueueStop_Click" ToolTip="当前任务保存已有数据后停止。下次开始时会重跑它" />
+                    <ui:Button x:Name="BtnQueueStart" Appearance="Primary" Content="开始计划" MinWidth="110" Click="BtnQueueStart_Click" />
                 </StackPanel>
-
-                <!-- 计划执行日志 -->
-                <Expander x:Name="ExpSchedLog" Header="计划运行日志" Margin="0,16,0,0" Visibility="Collapsed">
-                    <TextBox x:Name="TxtSchedLog" Height="210" IsReadOnly="True" TextWrapping="NoWrap" BorderThickness="0"
-                             FontFamily="{StaticResource MonoFont}" FontSize="12.5"
-                             VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" />
-                </Expander>
-            </StackPanel>
-        </ScrollViewer>
+                <StackPanel Orientation="Horizontal">
+                    <ui:Button Content="添加工程…" Click="BtnQueueAdd_Click" />
+                    <StackPanel x:Name="PanelQueueOptions" Orientation="Horizontal">
+                        <TextBlock Text="开始时间" VerticalAlignment="Center" Margin="24,0,8,0" />
+                        <ui:TextBox x:Name="TxtQueueStart" Width="112" PlaceholderText="立即" ClearButtonEnabled="False" TextChanged="TxtQueueStart_TextChanged"
+                                    ToolTip="例如 22:30。留空则点“开始计划”后马上运行" />
+                        <TextBlock Text="任务间隔" VerticalAlignment="Center" Margin="20,0,8,0" />
+                        <ui:NumberBox x:Name="NumQueuePause" Width="112" Minimum="0" Maximum="3600" SmallChange="5" MaxDecimalPlaces="0" ClearButtonEnabled="False" ValueChanged="NumQueuePause_ValueChanged"
+                                      ToolTip="一项跑完后停多久再开始下一项" />
+                        <TextBlock Text="秒" VerticalAlignment="Center" Margin="8,0,0,0" />
+                        <CheckBox x:Name="ChkQueueStopOnFailure" Content="有任务失败就停" Margin="20,0,0,0" VerticalAlignment="Center" Click="ChkQueueStopOnFailure_Click" />
+                    </StackPanel>
+                </StackPanel>
+            </DockPanel>
+            <TextBlock x:Name="TxtQueueInfo" DockPanel.Dock="Top" Style="{StaticResource Muted}" Margin="0,12,0,12" />
+            <ScrollViewer Focusable="False" VerticalScrollBarVisibility="Auto">
+                <StackPanel x:Name="PanelQueue" Margin="0,0,14,24" />
+            </ScrollViewer>
+        </DockPanel>
 
         <!-- ============ 历史 ============ -->
         <DockPanel x:Name="PageHistory" Grid.Row="2" Visibility="Collapsed" MaxWidth="1000" Margin="32,22,32,0">

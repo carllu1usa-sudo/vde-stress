@@ -110,7 +110,7 @@ namespace VdeStress.Sampler
 
             using (var sw = new StreamWriter(new FileStream(resourcesCsv, FileMode.Create, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false)))
             {
-                sw.WriteLine("sample,ts_utc,qpc_ticks,elapsed_s,pid,child_procs,private_bytes,private_peak_bytes,working_set_bytes,peak_working_set_bytes,hard_page_faults_delta,handle_count,gdi_objects,user_objects,thread_count,proc_cpu_ms,proc_cpu_pct_total,sys_cpu_pct,top_other_proc,cpu_freq_mhz,avail_phys_mb,commit_avail_mb,gpu_dedicated_mb,gpu_shared_mb,state,iteration,alive");
+                sw.WriteLine("sample,ts_utc,qpc_ticks,elapsed_s,pid,child_procs,private_bytes,private_peak_bytes,working_set_bytes,peak_working_set_bytes,hard_page_faults_delta,handle_count,gdi_objects,user_objects,thread_count,proc_cpu_ms,proc_cpu_pct_total,sys_cpu_pct,top_other_proc,cpu_freq_mhz,avail_phys_mb,commit_avail_mb,gpu_dedicated_mb,gpu_shared_mb,gen2_count,state,iteration,alive");
                 sw.Flush();
 
                 var loopTimer = Stopwatch.StartNew();
@@ -236,6 +236,7 @@ namespace VdeStress.Sampler
                             commitAvailMb.ToString("F1", CultureInfo.InvariantCulture),
                             double.IsNaN(gpuDedMb) ? "" : gpuDedMb.ToString("F2", CultureInfo.InvariantCulture),
                             double.IsNaN(gpuShMb) ? "" : gpuShMb.ToString("F2", CultureInfo.InvariantCulture),
+                            shared.Gen2Count.ToString(CultureInfo.InvariantCulture),
                             Utilities.CsvEscape(stateName),
                             shared.Iteration.ToString(CultureInfo.InvariantCulture),
                             "1"));

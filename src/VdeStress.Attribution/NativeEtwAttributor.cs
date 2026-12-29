@@ -509,7 +509,7 @@ namespace VdeStress.Attribution
             toSec = parser.EndUs == long.MaxValue ? 0 : parser.EndUs / 1e6;
 
             // Aggregate outstanding AIFO allocations by (Kind, TopAppModule, TopStackSignature)
-            var grouped = new Dictionary<string, (string Kind, string Mod, string TopFrame, List<string> Stack, long Bytes, long Blocks, List<long> Sizes)>(StringComparer.Ordinal);
+            var grouped = new Dictionary<string, (string Kind, string Mod, string TopFrame, List<string> Stack, long Bytes, long Blocks, List<long> Sizes, List<XperfDumpParser.Block> Items)>(StringComparer.Ordinal);
             long totalNative = 0;
 
             foreach (var item in active)
@@ -521,16 +521,20 @@ namespace VdeStress.Attribution
 
                 if (!grouped.TryGetValue(sig, out var g))
                 {
-                    g = (item.Kind, mod, topFrame, item.Stack ?? new List<string>(), 0, 0, new List<long>());
+                    g = (item.Kind, mod, topFrame, item.Stack ?? new List<string>(), 0, 0, new List<long>(), new List<XperfDumpParser.Block>());
                 }
                 g.Bytes += item.Counted;
                 g.Blocks += 1;
+                g.Items.Add(item);
                 if (g.Sizes.Count < 256) g.Sizes.Add(item.Size);
                 grouped[sig] = g;
             }
 
             report.AttributedNativeBytes = totalNative;
-            foreach (var g in grouped.Values.OrderByDescending(x => x.Bytes).Take(20))
+            // Sources that leave something behind run after run come first: a big cache must not push a small leak off the list.
+            var ranked = grouped.Values.Select(g => (Source: g, Runs: parser.Recurrence(g.Items)))
+                .OrderByDescending(x => x.Runs.Persistent).ThenByDescending(x => x.Source.Bytes).Take(20);
+            foreach (var (g, runs) in ranked)
             {
                 modulePaths.TryGetValue(g.Mod, out string fullPath);
                 string company = "";
@@ -547,7 +551,7 @@ namespace VdeStress.Attribution
                 }
 
                 long medianBlock = g.Sizes.Count > 0 ? g.Sizes.OrderBy(x => x).ElementAt(g.Sizes.Count / 2) : 0;
-                string pattern = g.Blocks >= 10 ? "线性持续未释放（疑似泄漏）" : "阶梯高水位增长（疑似缓存池未封顶）";
+                string pattern = runs.Known ? runs.Describe() : g.Blocks >= 10 ? "有多块没有释放" : "只有几块没有释放，可能是缓存";
 
                 report.TopSources.Add(new NativeAllocSource
                 {
@@ -561,6 +565,8 @@ namespace VdeStress.Attribution
                     NetBytes = g.Bytes,
                     OutstandingBlocks = g.Blocks,
                     TypicalBlockSizeBytes = medianBlock,
+                    RunsWithResiduePct = runs.Known ? 100.0 * runs.RunsWithResidue / runs.MeasuredRuns : (double?)null,
+                    BytesPerRun = runs.Known ? (double)g.Bytes / runs.MeasuredRuns : (double?)null,
                     PatternLabel = pattern
                 });
             }
@@ -619,7 +625,7 @@ namespace VdeStress.Attribution
                     NetBytes = r.DeltaBytes,
                     OutstandingBlocks = Math.Max(1, r.DeltaRegionCount),
                     TypicalBlockSizeBytes = Math.Max(0, avgBlock),
-                    PatternLabel = r.DeltaRegionCount >= 5 ? "线性持续未释放（疑似泄漏）" : "区域扩容/高水位增长"
+                    PatternLabel = r.DeltaRegionCount >= 5 ? "新增多个区域" : "已有区域变大"
                 });
             }
 
@@ -724,7 +730,7 @@ namespace VdeStress.Attribution
                             NetBytes = curOutBytes,
                             OutstandingBlocks = Math.Max(1, curOutCount),
                             TypicalBlockSizeBytes = curOutCount > 0 ? curOutBytes / curOutCount : curOutBytes,
-                            PatternLabel = curOutCount >= 10 ? "线性持续未释放（疑似泄漏）" : "阶梯高水位增长（疑似缓存池未封顶）"
+                            PatternLabel = curOutCount >= 10 ? "有多块没有释放" : "只有几块没有释放，可能是缓存"
                         });
                         added++;
                     }

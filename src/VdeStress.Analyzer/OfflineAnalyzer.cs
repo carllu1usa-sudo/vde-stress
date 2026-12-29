@@ -15,6 +15,7 @@ namespace VdeStress.Analyzer
         public ProjectHashManifest Hashes { get; set; }
         public SessionSummary Session { get; set; } = new SessionSummary();
         public BaselineSnapshot Baseline { get; set; }
+        public MeasurementStart MeasurementStart { get; set; } // null for runs recorded before the aligned baseline existed
         public List<RunRecord> Runs { get; set; } = new List<RunRecord>();
         public List<ResourceSample> Resources { get; set; } = new List<ResourceSample>();
         public List<OutputDiffRecord> Diffs { get; set; } = new List<OutputDiffRecord>();
@@ -25,6 +26,7 @@ namespace VdeStress.Analyzer
         public NativeAllocTopReport NativeAllocTop { get; set; }
         public ToolTimelineAttributionReport ToolTimeline { get; set; }
         public ToolBisectReport ToolBisect { get; set; }
+        public List<ReloadCycleRecord> ReloadCycles { get; set; } = new List<ReloadCycleRecord>();
         public List<ToolTimingStat> ToolTimings { get; set; } = new List<ToolTimingStat>();
         public bool IsLegacyLayout { get; set; }
     }
@@ -70,7 +72,9 @@ namespace VdeStress.Analyzer
 
             if (raw.IsLegacyLayout)
                 summary.NotesAndLimitations.Add("通过 v1.0 兼容适配层读取历史目录布局（根目录 runs.csv/resources.csv）。");
-            if (!isFormal)
+            if (cfg.Mode.Equals("reload", StringComparison.OrdinalIgnoreCase))
+                summary.NotesAndLimitations.Add("工程每跑几轮就关闭一次，所以这次运行不评价长时间泄漏、耗时和结果一致性。这些请用标准压测。");
+            else if (!isFormal)
                 summary.NotesAndLimitations.Add($"当前运行模式为 [{cfg.Mode}]（诊断/归因模式），结果已与正式验收隔离，不得作为正式性能/吞吐验收依据。");
 
             // ===== 1. Stability & Run Counts =====
@@ -129,6 +133,13 @@ namespace VdeStress.Analyzer
                 var matchSample = raw.Resources.FirstOrDefault(s => s.Iteration >= cfg.WarmupIterations);
                 if (matchSample != null) effectiveWarmupS = matchSample.ElapsedSeconds;
             }
+            if (raw.MeasurementStart != null)
+            {
+                // After warm-up the Host collected garbage once and let a few runs pass. The clock starts after those.
+                var first = raw.Resources.FirstOrDefault(s => s.Iteration >= raw.MeasurementStart.Iteration);
+                if (first != null) effectiveWarmupS = overrideWarmupSeconds.HasValue ? Math.Max(effectiveWarmupS, first.ElapsedSeconds) : first.ElapsedSeconds;
+            }
+            summary.MeasurementStartElapsedS = effectiveWarmupS;
 
             var activeRunSamples = raw.Resources.Where(s =>
                 !s.State.Equals("Initializing", StringComparison.OrdinalIgnoreCase) &&
@@ -182,30 +193,11 @@ namespace VdeStress.Analyzer
                     summary.NotesAndLimitations.Add($"稳态跨度（{steadySpanS:F1}s）不足以划分 3 个默认 {cfg.TroughWindowSeconds}s 谷底窗，图上改用 {winS:F2}s 窗口，仅供观察，不据此判定趋势。");
                 }
 
-                int winIdx = 0;
-                for (double ws = tStart; ws < tEnd; ws += winS)
-                {
-                    double we = ws + winS;
-                    var inWin = steadySamples.Where(s => s.ElapsedSeconds >= ws && s.ElapsedSeconds < we).ToList();
-                    if (inWin.Count == 0) continue;
-                    double actualSpan = Math.Min(tEnd, we) - ws;
-                    bool shortTail = actualSpan < winS * cfg.MinTailWindowRatio;
-                    var vals = inWin.Select(s => s.PrivateBytes / MiB).OrderBy(v => v).ToList();
-
-                    troughs.Add(new WindowTroughRecord
-                    {
-                        WindowIndex = ++winIdx,
-                        StartElapsedS = ws,
-                        EndElapsedS = Math.Min(tEnd, we),
-                        CenterHours = ((ws + Math.Min(tEnd, we)) * 0.5 - tStart) / 3600.0,
-                        SampleCount = inWin.Count,
-                        DroppedAsShortTail = shortTail,
-                        PrivateP05MiB = StatsMath.PercentileLinearR7(vals, 0.05),
-                        PrivateP01MiB = StatsMath.PercentileLinearR7(vals, 0.01),
-                        PrivateMinMiB = vals[0],
-                        PrivateP50MiB = StatsMath.PercentileLinearR7(vals, 0.50)
-                    });
-                }
+                var cut = TroughWindows.Build(steadySamples, winS, cfg.MinTailWindowRatio, cfg.TrendMinWindows);
+                troughs = cut.Windows;
+                winS = cut.WindowSeconds;
+                summary.TroughsAlignedToGc = cut.AlignedToCollections;
+                summary.TroughWindowSecondsUsed = winS;
 
                 var validTroughs = troughs.Where(t => !t.DroppedAsShortTail).ToList();
                 if (validTroughs.Count < 2) validTroughs = troughs; // keep tail if ultra-short test
@@ -215,7 +207,7 @@ namespace VdeStress.Analyzer
                 if (validTroughs.Count >= 2)
                 {
                     var xs = validTroughs.Select(t => t.CenterHours).ToList();
-                    var ys05 = validTroughs.Select(t => t.PrivateP05MiB).ToList();
+                    var ys05 = validTroughs.Select(t => t.FloorMiB).ToList();
                     var ys01 = validTroughs.Select(t => t.PrivateP01MiB).ToList();
 
                     var hac = StatsMath.OlsWithNeweyWestHac(xs, ys05);
@@ -234,7 +226,7 @@ namespace VdeStress.Analyzer
                     summary.P01SlopeMiBPerHour = p01Reg.Slope;
 
                     // Flag shallow recovery outlier windows (residual > +2.5 * MAD)
-                    var resids = validTroughs.Select(t => t.PrivateP05MiB - (hac.Intercept + hac.Slope * t.CenterHours)).ToList();
+                    var resids = validTroughs.Select(t => t.FloorMiB - (hac.Intercept + hac.Slope * t.CenterHours)).ToList();
                     double rMad = StatsMath.Mad(resids);
                     if (rMad > 0.1)
                     {
@@ -254,7 +246,7 @@ namespace VdeStress.Analyzer
                     steadySamples.Select(s => s.ElapsedSeconds).ToList(),
                     privList);
                 summary.EstimatedSawtoothPeriodSeconds = periodS;
-                if (periodS > winS && periodS > 0)
+                if (periodS > winS && !cut.AlignedToCollections)
                 {
                     summary.SawtoothAliasingWarning = true;
                     summary.NotesAndLimitations.Add($"检测到自然回收锯齿周期约 {periodS:F0}s 大于谷底窗口 {winS:F0}s，可能存在窗口相位混叠，建议增大窗口复核。");
@@ -281,8 +273,8 @@ namespace VdeStress.Analyzer
 
                 if (summary.EarlyLatePlateauComparable)
                 {
-                    var earlyTr = validTroughs.Where(t => t.EndElapsedS <= tStart + plateauS + winS * 0.5).Select(t => t.PrivateP05MiB).ToList();
-                    var lateTr = validTroughs.Where(t => t.StartElapsedS >= tEnd - plateauS - winS * 0.5).Select(t => t.PrivateP05MiB).ToList();
+                    var earlyTr = validTroughs.Where(t => t.EndElapsedS <= tStart + plateauS + winS * 0.5).Select(t => t.FloorMiB).ToList();
+                    var lateTr = validTroughs.Where(t => t.StartElapsedS >= tEnd - plateauS - winS * 0.5).Select(t => t.FloorMiB).ToList();
                     if (earlyTr.Count >= 2 && lateTr.Count >= 2)
                     {
                         summary.EarlyPlateauMedianMiB = StatsMath.Median(earlyTr);
@@ -408,6 +400,7 @@ namespace VdeStress.Analyzer
 
             // ===== 6. Multi-dimensional Independent Verdicts & Exit Code =====
             EvaluateVerdictsAndExitCode(summary, raw, cfg);
+            if (cfg.Mode.Equals("reload", StringComparison.OrdinalIgnoreCase)) ReloadJudge.Apply(summary, cfg, raw.ReloadCycles);
 
             return (summary, troughs, raw);
         }
@@ -547,6 +540,7 @@ namespace VdeStress.Analyzer
                     b.Bucket3_ClrRetainedOrFragmentedMiB = Math.Max(0.0, (effEndClr - effWarmClr) / MiB - Math.Max(0.0, b.Bucket2_ManagedLiveGrowthMiB));
                     b.Bucket4_ToolBlockBoundNativeMiB = Math.Max(0, (s1.PrivateBytes - s2b.PrivateBytes) / MiB);
                     b.Bucket5_ProcessPersistentNativeMiB = (s2b.PrivateBytes - cold.PrivateBytes) / MiB;
+                    BoundNativeGrowth(b, cold, warm, s1, s2b);
                     b.Bucket6_HandleDelta = s1.HandleCount - warm.HandleCount;
                     b.Bucket6_GdiDelta = s1.GdiObjects - warm.GdiObjects;
                     b.Bucket6_UserDelta = s1.UserObjects - warm.UserObjects;
@@ -641,6 +635,24 @@ namespace VdeStress.Analyzer
 
             GradeAttribution(summary, cfg);
             summary.AttributionSummaryChinese = sb.ToString().Trim();
+        }
+
+        /// <summary>
+        /// How much of the native growth is tied to the project (released when it closes) and how much stays behind.
+        /// One run cannot tell exactly: closing also releases what the project had allocated before the measurement.
+        /// It does give limits, provided both ends were measured right after a forced collection.
+        /// </summary>
+        private static void BoundNativeGrowth(SixBucketBreakdown b, LayerCheckpoint cold, LayerCheckpoint warm, LayerCheckpoint end, LayerCheckpoint closed)
+        {
+            b.NativeGrowthMiB = b.BoundNativeGrowthLowMiB = b.BoundNativeGrowthHighMiB = null;
+            if (!warm.ForcedGc) return;
+            double Native(LayerCheckpoint c) => (c.PrivateBytes - Math.Max(c.ClrCommittedBytes, c.ManagedLiveBytes)) / MiB;
+            double grown = Native(end) - Native(warm);
+            b.NativeGrowthMiB = grown;
+            if (grown <= 0) return;
+            double leftBehind = Math.Max(0.0, Native(closed) - Native(cold));
+            b.BoundNativeGrowthLowMiB = Math.Max(0.0, grown - leftBehind);
+            b.BoundNativeGrowthHighMiB = Math.Max(b.BoundNativeGrowthLowMiB.Value, Math.Min(grown, Math.Max(0.0, Native(end) - Native(closed))));
         }
 
         private const double ConflictRatio = 1.2;
@@ -1008,6 +1020,10 @@ namespace VdeStress.Analyzer
             if (File.Exists(sessPath))
                 data.Session = Utilities.FromJson<SessionSummary>(File.ReadAllText(sessPath, Encoding.UTF8)) ?? new SessionSummary();
 
+            string startPath = Path.Combine(dataDir, MeasurementStart.FileName);
+            if (File.Exists(startPath))
+                data.MeasurementStart = Utilities.FromJson<MeasurementStart>(File.ReadAllText(startPath, Encoding.UTF8));
+
             string basePath = Path.Combine(dataDir, "baseline-snapshot.json");
             if (File.Exists(basePath))
                 data.Baseline = Utilities.FromJson<BaselineSnapshot>(File.ReadAllText(basePath, Encoding.UTF8));
@@ -1048,6 +1064,8 @@ namespace VdeStress.Analyzer
             if (File.Exists(tlPath))
                 data.ToolTimeline = Utilities.FromJson<ToolTimelineAttributionReport>(File.ReadAllText(tlPath, Encoding.UTF8));
 
+            data.ReloadCycles = ReloadCycleRecord.Read(Path.Combine(attrDir, ReloadCycleRecord.FileName));
+
             string bisPath = Path.Combine(attrDir, "tool-bisect-report.json");
             if (File.Exists(bisPath))
                 data.ToolBisect = Utilities.FromJson<ToolBisectReport>(File.ReadAllText(bisPath, Encoding.UTF8));
@@ -1073,6 +1091,9 @@ namespace VdeStress.Analyzer
         private static int ParseInt(string s) => int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : 0;
         private static long ParseLong(string s) => long.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out long v) ? v : 0;
         private static double ParseDouble(string s) => double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double v) ? v : 0.0;
+
+        public static List<long> ReadRunStarts(string runsCsv) =>
+            File.Exists(runsCsv) ? ReadRunsCsv(runsCsv).Select(r => r.QpcStartTicks).Where(q => q > 0).ToList() : new List<long>();
 
         private static List<RunRecord> ReadRunsCsv(string path)
         {
@@ -1160,6 +1181,7 @@ namespace VdeStress.Analyzer
                         CpuFreqMhz = ParseDouble(Col(f, map, "cpu_freq_mhz")),
                         AvailPhysMb = ParseDouble(Col(f, map, "avail_phys_mb")),
                         CommitAvailMb = ParseDouble(Col(f, map, "commit_avail_mb")),
+                        Gen2Count = int.TryParse(Col(f, map, "gen2_count"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int g2) ? g2 : (int?)null,
                         GpuDedicatedMb = ParseGpu(Col(f, map, "gpu_dedicated_mb"), legacyGpu),
                         GpuSharedMb = ParseGpu(Col(f, map, "gpu_shared_mb"), legacyGpu),
                         State = Col(f, map, "state"),

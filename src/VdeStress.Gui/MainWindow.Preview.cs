@@ -47,12 +47,15 @@ namespace VdeStress.Gui
                     await Task.Delay(400);
                     await Shot(outDir, "05_history" + suffix);
 
+                    TabQueue.IsChecked = true;
+                    SampleQueue(running: false);
+                    await Shot(outDir, "07_queue" + suffix);
+                    SampleQueue(running: true);
+                    await Shot(outDir, "08_queue_running" + suffix);
+                    _queue = new QueueState { EndReason = "未开始" };
+
                     TabSettings.IsChecked = true;
                     await Shot(outDir, "06_settings" + suffix);
-
-                    SeedSampleSchedule();
-                    TabSchedule.IsChecked = true;
-                    await Shot(outDir, "07_schedule" + suffix);
                     _cfg.OutputRoot = @"D:\vde-stress\runs";
                 }
             }
@@ -67,34 +70,6 @@ namespace VdeStress.Gui
                 if (Directory.Exists(fixtures)) Directory.Delete(fixtures, true);
                 Application.Current.Shutdown(exit);
             }
-        }
-
-        private void SeedSampleSchedule()
-        {
-            _cfg.ScheduleName = "夜间多工程回归计划";
-            _cfg.ScheduleStartAt = "22:30";
-            _cfg.ScheduleTasks = new System.Collections.Generic.List<ScheduledTaskItem>
-            {
-                new ScheduledTaskItem { Id = "t1", Label = "3D_Blender_Demo", ProjectPath = @"D:\projects\3D_Blender_Demo.tolb", Mode = "run", DurationSeconds = 18000, WarmupSeconds = 1200, WindowSeconds = 300 },
-                new ScheduledTaskItem { Id = "t2", Label = "Ins2D_AllTools", ProjectPath = @"D:\projects\Ins2D_AllTools.tolb", Mode = "diagnose", DurationSeconds = 1800, WarmupSeconds = 300, WindowSeconds = 120 },
-                new ScheduledTaskItem { Id = "t3", Label = "2D_BlobInspection_Demo", ProjectPath = @"D:\projects\2D_BlobInspection_Demo.tolb", Mode = "bisect", DurationSeconds = 180, WarmupSeconds = 45, WindowSeconds = 30 }
-            };
-            _schedStatus = new ScheduleRunStatus
-            {
-                PlanName = "夜间多工程回归计划",
-                State = "Running",
-                TotalEnabled = 3,
-                CompletedCount = 1,
-                PassedCount = 1,
-                CurrentTaskIndex = 1,
-                Results = new System.Collections.Generic.List<ScheduleTaskOutcome>
-                {
-                    new ScheduleTaskOutcome { Index = 1, TaskId = "t1", Label = "3D_Blender_Demo", Mode = "run", Status = "Completed", OverallStatus = VerdictStatus.Green, OverallHeadline = "全部通过", ActualDurationSeconds = 18000, TotalRuns = 110200, LatencyP50Ms = 161.2, SteadyP50PrivateMiB = 512, TrendEvaluated = true, HacSlopeMiBPerHour = 0.04 },
-                    new ScheduleTaskOutcome { Index = 2, TaskId = "t2", Label = "Ins2D_AllTools", Mode = "diagnose", Status = "Running" },
-                    new ScheduleTaskOutcome { Index = 3, TaskId = "t3", Label = "2D_BlobInspection_Demo", Mode = "bisect", Status = "Pending" }
-                }
-            };
-            InitSchedulePage();
         }
 
         private void ShowSampleRunning()
@@ -124,6 +99,31 @@ namespace VdeStress.Gui
             Chart.InvalidateVisual();
             _run = null;
             ShowPage();
+        }
+
+        private void SampleQueue(bool running)
+        {
+            RunTask T(string name, string mode, RunLength l) => new RunTask { Id = name + mode, ProjectPath = @"D:\projects\" + name + ".tolb", Mode = mode, DurationSeconds = l.DurationSeconds, WarmupSeconds = l.WarmupSeconds, WindowSeconds = l.WindowSeconds };
+            _plan = new QueuePlan
+            {
+                Tasks =
+                {
+                    T(@"label\LabelCheck", "run", Presets["run"][3]), T(@"connector\ConnectorPins_v2", "run", Presets["run"][3]),
+                    T(@"bearing\BearingSurface_v7", "run", Presets["run"][4]), T(@"bearing\BearingSurface_v7", "bisect", Presets["bisect"][3]),
+                    T(@"weld\WeldSeam_LongProjectName_Station04_2026", "reload-cycle", Presets["reload-cycle"][1]), T(@"weld\WeldSeam_v3", "diagnose", new RunLength(2700, 300, 120))
+                }
+            };
+            _queue = new QueueState { EndReason = "未开始" };
+            if (running)
+            {
+                using (var self = System.Diagnostics.Process.GetCurrentProcess()) _queue = new QueueState { RunnerPid = self.Id, RunnerStartUtc = self.StartTime.ToUniversalTime() };
+                void R(int i, string state, string status, string headline) => _queue.Results.Add(new QueueTaskResult { TaskId = _plan.Tasks[i].Id, Task = _plan.Tasks[i], State = state, Status = status, Headline = headline, StartedUtc = DateTime.UtcNow.AddMinutes(-73) });
+                R(0, QueueTaskState.Finished, VerdictStatus.Green, "已评价的部分全部通过");
+                R(1, QueueTaskState.Finished, VerdictStatus.Red, "检出 2 项潜在外部副作用（如文件写入/硬件/通信），默认阻断。");
+                R(2, QueueTaskState.Running, VerdictStatus.NotEvaluated, "");
+            }
+            TxtQueueStart.Text = running ? "" : "22:30";
+            RefreshQueue(force: true);
         }
 
         private static AnalysisSummary SampleSummary(string overall)

@@ -104,6 +104,9 @@ namespace VdeStress.Host
 
         private static int RunExecution(StressConfig config, string workingProject, string runDir, string mmfName, string syncPrefix)
         {
+            if (config.Mode.Equals("reload", StringComparison.OrdinalIgnoreCase))
+                return ReloadCycles.Run(config, workingProject, runDir, mmfName, () => CreateAdapter(config));
+
             bool isFormal = config.Mode.Equals("formal", StringComparison.OrdinalIgnoreCase);
             bool isDiagnose = config.Mode.Equals("diagnose", StringComparison.OrdinalIgnoreCase);
             bool isBisect = config.Mode.Equals("bisect", StringComparison.OrdinalIgnoreCase);
@@ -197,8 +200,20 @@ namespace VdeStress.Host
             long firstRunQpc = 0;
             long lastRunEndQpc = loopStartQpc;
             bool warmupCaptured = false;
+            // Set while the runs between the aligning collection and the start of the measurement are passing.
+            MeasurementStart settling = null;
+            long settleFromQpc = 0;
+            const int minSettleRuns = 3;
             bool abortedByUser = false;
             int seq = 0;
+            var probes = new List<GrowthProbe>();
+            long lastProbeQpc = 0;
+
+            void AddProbe(LayerCheckpoint c)
+            {
+                probes.Add(new GrowthProbe { Iteration = c.Iteration, PrivateBytes = c.PrivateBytes, ManagedLiveBytes = c.ManagedLiveBytes, HandleCount = c.HandleCount });
+                lastProbeQpc = Win32Native.GetQpcTicks();
+            }
 
             using (var runsWriter = new StreamWriter(new FileStream(runsCsvPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false)))
             using (var diffsWriter = new StreamWriter(new FileStream(diffsCsvPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false)))
@@ -234,6 +249,7 @@ namespace VdeStress.Host
 
                     shared.Iteration = seq;
                     shared.RunInProgress = 1;
+                    shared.Gen2Count = GC.CollectionCount(2);
                     shared.LastRunStartQpc = qStart;
                     shared.LastHeartbeatQpc = qStart;
                     mmf?.Write(ref shared);
@@ -357,6 +373,7 @@ namespace VdeStress.Host
                     summary.LastRunEndUtc = endUtc;
 
                     shared.RunInProgress = 0;
+                    shared.Gen2Count = GC.CollectionCount(2);
                     shared.LastRunEndQpc = qRunEnd;
                     shared.LastElapsedMs = elapsedMs;
                     shared.LastHeartbeatQpc = qExtEnd;
@@ -377,6 +394,26 @@ namespace VdeStress.Host
                         (config.WarmupIterations > 0 && seq >= config.WarmupIterations) ||
                         (config.WarmupIterations <= 0 && ((qRunEnd - loopStartQpc) / (double)Math.Max(1, shared.QpcFreq)) >= effectiveWarmupS));
 
+                    if (settling != null && seq - settling.BaselineIteration >= minSettleRuns &&
+                        (qRunEnd - settleFromQpc) / (double)Math.Max(1, shared.QpcFreq) >= RunPlanAdvisor.SettleSeconds(config.DurationSeconds, effectiveWarmupS))
+                    {
+                        settling.Iteration = seq + 1;
+                        settling.Utc = DateTime.UtcNow.ToString("o");
+                        settling.QpcTicks = Win32Native.GetQpcTicks();
+                        Utilities.WriteJsonAtomic(Path.Combine(dataDir, MeasurementStart.FileName), settling);
+                        settling = null;
+                    }
+
+                    if (config.GrowthProbes && probes.Count > 0 && GrowthProbe.IsDue(
+                        seq - probes[probes.Count - 1].Iteration, (qRunEnd - lastProbeQpc) / (double)Math.Max(1, shared.QpcFreq),
+                        config.MaxIterations > 0 ? config.MaxIterations - probes[0].Iteration : 0, config.DurationSeconds - effectiveWarmupS))
+                    {
+                        ForceFullCompactGc();
+                        AddProbe(CaptureCheckpoint("Probe", seq, forcedGc: true, note: ""));
+                        shared.LastHeartbeatQpc = lastProbeQpc;
+                        mmf?.Write(ref shared);
+                    }
+
                     if (warmupReached)
                     {
                         warmupCaptured = true;
@@ -385,6 +422,7 @@ namespace VdeStress.Host
                             // In Mode B/C diagnostic runs, force GC right at warmup end for crisp managed/native baseline
                             ForceFullCompactGc();
                             layers.Checkpoints.Add(CaptureCheckpoint("WarmupEnd", seq, forcedGc: true, note: "诊断模式预热结束（GC后基线）"));
+                            if (config.GrowthProbes) AddProbe(layers.Checkpoints[layers.Checkpoints.Count - 1]);
                             // Clear per-tool timeline accrued during warmup so Mode C only counts post-warmup steady growth
                             ledger?.Reset();
                             // Mark the trace after the collection: what it freed was allocated during warm-up.
@@ -393,10 +431,21 @@ namespace VdeStress.Host
                         }
                         else
                         {
-                            // Mode A Formal: ZERO GC perturbation! Only passive lightweight snapshot
-                            layers.Checkpoints.Add(CaptureCheckpoint("WarmupEnd", seq, forcedGc: false, note: "正式模式预热结束（无GC扰动基线）"));
+                            // The end of the run is measured after a forced collection. Measuring the start without one
+                            // compares two different things, so collect here, before the measured phase begins.
+                            if (config.AlignBaseline) ForceFullCompactGc();
+                            layers.Checkpoints.Add(CaptureCheckpoint("WarmupEnd", seq, forcedGc: config.AlignBaseline,
+                                note: config.AlignBaseline ? "预热结束，强制回收后（正式计时开始之前）" : "预热结束，未回收"));
                             vmWarmup = VmAndHandleInspector.CaptureVmSnapshot(shared.HostPid);
                             hndWarmup = VmAndHandleInspector.CaptureHandleSnapshot(shared.HostPid);
+                            if (config.AlignBaseline)
+                            {
+                                settleFromQpc = Win32Native.GetQpcTicks();
+                                settling = new MeasurementStart { BaselineIteration = seq, PauseSeconds = (settleFromQpc - qExtEnd) / (double)Math.Max(1, shared.QpcFreq) };
+                                shared.Gen2Count = GC.CollectionCount(2);
+                                shared.LastHeartbeatQpc = settleFromQpc;
+                                mmf?.Write(ref shared);
+                            }
                         }
                     }
                 }
@@ -475,6 +524,11 @@ namespace VdeStress.Host
                 // Stage 1: Forced full blocking compacting GC + LOH compaction (ToolBlock still alive)
                 ForceFullCompactGc();
                 layers.Checkpoints.Add(CaptureCheckpoint("Stage1_PostGc", seq, forcedGc: true, note: "强制完整GC+LOH压缩后（仍持有ToolBlock）"));
+                if (probes.Count > 0)
+                {
+                    if (seq > probes[probes.Count - 1].Iteration) AddProbe(layers.Checkpoints[layers.Checkpoints.Count - 1]);
+                    Utilities.WriteJsonAtomic(Path.Combine(attrDir, GrowthProbe.FileName), probes);
+                }
 
                 // Capture Mode A VM & Handle diff at Stage 1 (while ToolBlock still alive)
                 if (isFormal && vmWarmup != null && hndWarmup != null)
@@ -536,7 +590,7 @@ namespace VdeStress.Host
             return abortedByUser ? ExitCodes.UserAborted : ExitCodes.Pass;
         }
 
-        private static void ForceFullCompactGc()
+        internal static void ForceFullCompactGc()
         {
             GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
@@ -545,7 +599,7 @@ namespace VdeStress.Host
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
         }
 
-        private static LayerCheckpoint CaptureCheckpoint(string stage, int iter, bool forcedGc, string note)
+        internal static LayerCheckpoint CaptureCheckpoint(string stage, int iter, bool forcedGc, string note)
         {
             IntPtr hProc = new IntPtr(-1);
             int selfPid;

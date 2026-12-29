@@ -9,6 +9,8 @@ namespace VdeStress.Cli
     public sealed class BisectTrial
     {
         public double BytesPerRun;
+        /// <summary>One standard error; 0 = not known.</summary>
+        public double StandardError;
         public bool Valid;
         public bool Aborted;
     }
@@ -28,6 +30,8 @@ namespace VdeStress.Cli
         public bool CounterProofMeasured;
         public bool Verified;
         public int Trials;
+        /// <summary>The largest growth of one tool that could have been missed because of noise; 0 = not known.</summary>
+        public double Resolution;
 
         public int ExitCode
         {
@@ -44,6 +48,10 @@ namespace VdeStress.Cli
             }
         }
 
+        /// <summary>The error of a slope shrinks with the length to the power of 1.5.</summary>
+        private string Longer(double threshold) =>
+            Resolution > threshold * 1.5 ? $"（每步延长到约 {Math.Ceiling(Math.Pow(Resolution / threshold, 2.0 / 3.0)):0} 倍可以测到 {threshold / 1024.0:0.#} KiB）" : "";
+
         public string Summarize(double threshold, int toolCount)
         {
             string Kib(double b) => (b / 1024.0).ToString("0.#") + " KiB";
@@ -54,7 +62,7 @@ namespace VdeStress.Cli
                 case BisectOutcome.BaselineInvalid:
                     return "全部工具启用时就有运行异常，每轮增长不可信，没有继续排查。先用标准压测解决异常。";
                 case BisectOutcome.NotReproduced:
-                    return $"全部启用时每轮只增长 {Kib(BaselineRate)}，没有超过阈值 {Kib(threshold)}，短跑没有复现内存增长。可以把每一步延长后再试。";
+                    return $"全部启用时每轮只增长 {Kib(BaselineRate)}，没有超过{(Resolution > threshold ? $"能测准的下限 {Kib(Resolution)}" : $"阈值 {Kib(threshold)}")}，短跑没有复现内存增长。{Longer(threshold)}可以把每一步延长后再试。";
                 case BisectOutcome.FrameworkLeak:
                     return $"禁用全部 {toolCount} 个工具后，每轮仍增长 {Kib(FrameworkRate)}。增长来自框架或运行环境，不是某个工具。";
             }
@@ -70,6 +78,8 @@ namespace VdeStress.Cli
                 else if (CounterProofRate - FrameworkRate >= threshold) parts.Add($"禁用它们之后每轮仍增长 {Kib(CounterProofRate)}，还有别的来源");
                 else parts.Add("禁用后增长消失，但恢复它们之后没有重现，不能确认就是它们");
             }
+            if (Resolution > threshold * 1.5)
+                parts.Add($"每轮不到 {Kib(Resolution)} 的来源被波动盖住，这次测不出来{Longer(threshold)}");
             foreach (var u in Unresolved)
                 parts.Add($"还有 {u.Tools.Count} 个工具没有查清（每轮共 {Kib(u.BytesPerRun)}，{u.Reason}）");
             if (FrameworkRate >= threshold)
@@ -88,6 +98,10 @@ namespace VdeStress.Cli
     /// </summary>
     public sealed class BisectSearch
     {
+        /// <summary>A growth counts only when it is this many standard errors away from nothing.</summary>
+        public const double Sigmas = 3.0;
+        /// <summary>Smallest step to trust when a trial could not say how exact it is.</summary>
+        private const double BlindFloor = 2048.0;
         private const int VerificationTrials = 2;
         private const int MaxHints = 6;
         private const int MaxSplitAttempts = 3;
@@ -173,7 +187,20 @@ namespace VdeStress.Cli
             try { Search(r, hints); }
             catch (StopSearch) { r.Outcome = BisectOutcome.Aborted; }
             r.Trials = _trials;
+            // The baseline says how exact these trials are even if nothing was compared afterwards.
+            if (r.Resolution <= 0 && _known.TryGetValue(Key(_tools), out var full)) r.Resolution = Sigmas * full.StandardError;
             return r;
+        }
+
+        private double _needed; // smallest growth of a tool worth reporting
+
+        /// <summary>The growth from a to b that would be more than noise.</summary>
+        private double Needed(BisectTrial a, BisectTrial b, BisectSearchResult r)
+        {
+            if (a.StandardError <= 0 || b.StandardError <= 0) return Math.Max(_needed, BlindFloor);
+            double noise = Sigmas * Math.Sqrt(a.StandardError * a.StandardError + b.StandardError * b.StandardError);
+            r.Resolution = Math.Max(r.Resolution, noise);
+            return Math.Max(_needed, noise);
         }
 
         private void Search(BisectSearchResult r, IEnumerable<string> hints)
@@ -181,7 +208,7 @@ namespace VdeStress.Cli
             var full = Measure("全部启用", _tools, _tools);
             r.BaselineRate = full.BytesPerRun;
             if (!full.Valid) { r.Outcome = BisectOutcome.BaselineInvalid; return; }
-            if (full.BytesPerRun < _threshold) { r.Outcome = BisectOutcome.NotReproduced; return; }
+            if (full.BytesPerRun < Math.Max(_threshold, full.StandardError > 0 ? Sigmas * full.StandardError : 2 * BlindFloor)) { r.Outcome = BisectOutcome.NotReproduced; return; }
 
             BisectTrial none;
             try { none = Measure("全部禁用", new string[0], new string[0]); }
@@ -200,16 +227,17 @@ namespace VdeStress.Cli
             }
 
             // Several moderate leaks can each stay below the threshold that their sum exceeds.
-            double step = Math.Min(_threshold, Math.Max(2048.0, (full.BytesPerRun - none.BytesPerRun) * 0.28));
+            bool blind = full.StandardError <= 0 || none.StandardError <= 0;
+            _needed = Math.Min(_threshold, Math.Max(blind ? BlindFloor : _threshold / 2, (full.BytesPerRun - none.BytesPerRun) * 0.28));
 
-            if (CheckHints(r, hints, step)) return;
+            if (CheckHints(r, hints)) return;
 
             r.Suspects.Clear();
-            SearchPrefixes(r, step);
-            if (r.Suspects.Count > 0) Verify(r, step);
+            SearchPrefixes(r, none, full);
+            if (r.Suspects.Count > 0) Verify(r, none);
         }
 
-        private bool CheckHints(BisectSearchResult r, IEnumerable<string> hints, double step)
+        private bool CheckHints(BisectSearchResult r, IEnumerable<string> hints)
         {
             var list = (hints ?? Enumerable.Empty<string>()).Where(_closure.ContainsKey).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (list.Count == 0 || list.Count > MaxHints) return false;
@@ -223,29 +251,29 @@ namespace VdeStress.Cli
                     var b = Measure("只启用 " + ShortName(t) + " 的上游", without, without);
                     if (!a.Valid || !b.Valid) continue;
                     double own = a.BytesPerRun - b.BytesPerRun;
-                    if (own >= step) r.Suspects.Add(new BisectSuspect { ToolPath = t, BytesPerRun = own });
+                    if (own >= Needed(b, a, r)) r.Suspects.Add(new BisectSuspect { ToolPath = t, BytesPerRun = own });
                 }
                 if (r.Suspects.Count == 0) return false;
-                Verify(r, step);
+                Verify(r, _known[Key(new string[0])]);
                 return r.Verified;
             }
             catch (OutOfTrials) { return false; }
         }
 
-        private void SearchPrefixes(BisectSearchResult r, double step)
+        private void SearchPrefixes(BisectSearchResult r, BisectTrial none, BisectTrial full)
         {
-            var open = new List<(int Lo, int Hi, double Lower, double Upper)>
+            var open = new List<(int Lo, int Hi, BisectTrial Lower, BisectTrial Upper)>
             {
-                (0, _tools.Count, r.FrameworkRate, r.BaselineRate)
+                (0, _tools.Count, none, full)
             };
 
             while (open.Count > 0)
             {
                 // Largest growth first: if the trials run out, the biggest leaks have been found.
-                var seg = open.OrderByDescending(x => x.Upper - x.Lower).First();
+                var seg = open.OrderByDescending(x => x.Upper.BytesPerRun - x.Lower.BytesPerRun).First();
                 open.Remove(seg);
-                double grown = seg.Upper - seg.Lower;
-                if (grown < step) continue;
+                double grown = seg.Upper.BytesPerRun - seg.Lower.BytesPerRun;
+                if (grown < Needed(seg.Lower, seg.Upper, r)) continue;
 
                 var tools = _tools.GetRange(seg.Lo, seg.Hi - seg.Lo);
                 if (tools.Count == 1)
@@ -275,14 +303,14 @@ namespace VdeStress.Cli
                     continue;
                 }
 
-                double left = at.BytesPerRun - seg.Lower, right = seg.Upper - at.BytesPerRun;
-                if (left < step && right < step)
+                double left = at.BytesPerRun - seg.Lower.BytesPerRun, right = seg.Upper.BytesPerRun - at.BytesPerRun;
+                if (left < Needed(seg.Lower, at, r) && right < Needed(at, seg.Upper, r))
                 {
-                    r.Unresolved.Add(new BisectUnresolved { Tools = tools, BytesPerRun = grown, Reason = "增长分散在多个工具上，单个都低于判定阈值" });
+                    r.Unresolved.Add(new BisectUnresolved { Tools = tools, BytesPerRun = grown, Reason = "增长分散在多个工具上，单个都低于判定阈值或测量误差" });
                     continue;
                 }
-                open.Add((seg.Lo, mid, seg.Lower, at.BytesPerRun));
-                open.Add((mid, seg.Hi, at.BytesPerRun, seg.Upper));
+                open.Add((seg.Lo, mid, seg.Lower, at));
+                open.Add((mid, seg.Hi, at, seg.Upper));
             }
             r.Suspects.Sort((a, b) => b.BytesPerRun.CompareTo(a.BytesPerRun));
         }
@@ -305,7 +333,7 @@ namespace VdeStress.Cli
         /// with only the suspects back it must return. The first half alone would also pass if an innocent tool that
         /// depends on nothing but gets disabled along with them were the real cause.
         /// </summary>
-        private void Verify(BisectSearchResult r, double step)
+        private void Verify(BisectSearchResult r, BisectTrial none)
         {
             r.Verified = false;
             r.CounterProofMeasured = false;
@@ -320,14 +348,14 @@ namespace VdeStress.Cli
                 var off = Measure("反证：禁用可疑工具", without, without);
                 r.CounterProofRate = off.BytesPerRun;
                 r.CounterProofMeasured = off.Valid;
-                if (!off.Valid || off.BytesPerRun - r.FrameworkRate >= _threshold) return;
+                if (!off.Valid || off.BytesPerRun - r.FrameworkRate >= Math.Max(_threshold, Needed(none, off, r))) return;
 
                 var on = Measure("复核：只恢复可疑工具", suspects.ToList(), restored);
                 if (!on.Valid) return;
                 r.RestoredRate = on.BytesPerRun;
                 double expected = r.Suspects.Sum(s => s.BytesPerRun);
                 double back = on.BytesPerRun - off.BytesPerRun;
-                r.Verified = back >= step && back >= expected * 0.5;
+                r.Verified = back >= Needed(off, on, r) && back >= expected * 0.5;
             }
             catch (OutOfTrials) { }
         }
