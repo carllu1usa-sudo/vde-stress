@@ -363,6 +363,8 @@ namespace VdeStress.Host
             return cap;
         }
 
+        public object CreateLastRunRecord() => null;
+
         public void Dispose()
         {
             if (!_disposed)

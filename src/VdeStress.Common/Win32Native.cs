@@ -320,6 +320,146 @@ namespace VdeStress.Common
             }
         }
 
+        // UI thread responsiveness probe (M8-P) & display DPI discovery (M7-U / M8-K)
+        public const uint WM_NULL = 0x0000;
+        public const uint SMTO_BLOCK = 0x0001;
+        public const uint SMTO_ABORTIFHUNG = 0x0002;
+
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern IntPtr SendMessageTimeout(
+            IntPtr hWnd, uint Msg, UIntPtr wParam, IntPtr lParam,
+            uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+
+        public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetDC(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+        [DllImport("gdi32.dll")]
+        public static extern int GetDeviceCaps(IntPtr hdc, int nIndex);
+
+        [DllImport("user32.dll")]
+        public static extern int GetSystemMetrics(int nIndex);
+
+        public static int GetDpiScalePercent()
+        {
+            try
+            {
+                IntPtr hdc = GetDC(IntPtr.Zero);
+                if (hdc != IntPtr.Zero)
+                {
+                    try
+                    {
+                        int dpiX = GetDeviceCaps(hdc, 88); // LOGPIXELSX
+                        if (dpiX > 0) return (int)Math.Round(dpiX * 100.0 / 96.0);
+                    }
+                    finally { ReleaseDC(IntPtr.Zero, hdc); }
+                }
+            }
+            catch { }
+            return 100;
+        }
+
+        public static string GetPrimaryScreenResolution()
+        {
+            try
+            {
+                int w = GetSystemMetrics(0); // SM_CXSCREEN
+                int h = GetSystemMetrics(1); // SM_CYSCREEN
+                if (w > 0 && h > 0) return $"{w}x{h}";
+            }
+            catch { }
+            return "Unknown";
+        }
+
+        /// <summary>Finds a visible top-level window belonging to <paramref name="pid"/> (preferring one with a title).</summary>
+        public static IntPtr FindPrimaryWindowForProcess(int pid, out string title)
+        {
+            IntPtr best = IntPtr.Zero;
+            string bestTitle = "";
+            try
+            {
+                using (var p = Process.GetProcessById(pid))
+                {
+                    if (p.MainWindowHandle != IntPtr.Zero)
+                    {
+                        best = p.MainWindowHandle;
+                        bestTitle = p.MainWindowTitle ?? "";
+                    }
+                }
+            }
+            catch { }
+
+            if (best != IntPtr.Zero)
+            {
+                title = bestTitle;
+                return best;
+            }
+
+            try
+            {
+                IntPtr fallback = IntPtr.Zero;
+                EnumWindows((hWnd, lParam) =>
+                {
+                    if (!IsWindowVisible(hWnd)) return true;
+                    GetWindowThreadProcessId(hWnd, out uint wpid);
+                    if ((int)wpid != pid) return true;
+                    var sb = new StringBuilder(256);
+                    GetWindowText(hWnd, sb, sb.Capacity);
+                    string t = sb.ToString();
+                    if (!string.IsNullOrWhiteSpace(t))
+                    {
+                        best = hWnd;
+                        bestTitle = t;
+                        return false;
+                    }
+                    if (fallback == IntPtr.Zero) fallback = hWnd;
+                    return true;
+                }, IntPtr.Zero);
+                if (best == IntPtr.Zero) best = fallback;
+            }
+            catch { }
+
+            title = bestTitle;
+            return best;
+        }
+
+        /// <summary>
+        /// Zero-side-effect UI thread responsiveness probe using WM_NULL + SendMessageTimeout.
+        /// Returns false only if no top-level window exists for the process.
+        /// </summary>
+        public static bool ProbeUiResponsiveness(int pid, int timeoutMs, out double pingMs, out bool timedOut, out string windowTitle)
+        {
+            pingMs = 0;
+            timedOut = false;
+            IntPtr hwnd = FindPrimaryWindowForProcess(pid, out windowTitle);
+            if (hwnd == IntPtr.Zero) return false;
+
+            long freq = Math.Max(1, GetQpcFrequency());
+            long q0 = GetQpcTicks();
+            IntPtr res = SendMessageTimeout(hwnd, WM_NULL, UIntPtr.Zero, IntPtr.Zero,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK, (uint)Math.Max(50, timeoutMs), out _);
+            long q1 = GetQpcTicks();
+            pingMs = (q1 - q0) * 1000.0 / freq;
+            timedOut = res == IntPtr.Zero;
+            return true;
+        }
+
         public static long GetQpcTicks()
         {
             return System.Diagnostics.Stopwatch.GetTimestamp(); // QueryPerformanceCounter on Windows

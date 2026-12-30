@@ -37,11 +37,21 @@ namespace VdeStress.Gui
         public RunLength Diagnose { get; set; } = new RunLength(1800, 300, 120);
         public RunLength Bisect { get; set; } = new RunLength(300, 60, 30);
         public RunLength Reload { get; set; } = new RunLength(1800, 0, 30);
+        public RunLength DisplayAb { get; set; } = new RunLength(300, 30, 30);
+        public RunLength UiTest { get; set; } = new RunLength(300, 30, 30);
+        public string UiScenario { get; set; } = "smoke";
+        public int UiCycles { get; set; } = 20;
         public string QueueStart { get; set; } = "";
         public bool UseMock { get; set; }
         public bool DarkTheme { get; set; }
 
-        public RunLength LengthFor(string mode) => mode == "diagnose" ? Diagnose : mode == "bisect" ? Bisect : mode == "reload-cycle" ? Reload : Run;
+        public RunLength LengthFor(string mode) =>
+            mode == "diagnose" ? Diagnose
+            : mode == "bisect" ? Bisect
+            : mode == "reload-cycle" ? Reload
+            : mode == "display-ab" ? DisplayAb
+            : mode == "ui-test" ? UiTest
+            : Run;
 
         public static string DataDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VdeStress");
         public static string DefaultPath => App.SettingsPath ?? Path.Combine(DataDir, "gui-settings.json");

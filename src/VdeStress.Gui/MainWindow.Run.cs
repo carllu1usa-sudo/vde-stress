@@ -53,7 +53,8 @@ namespace VdeStress.Gui
         private RunTask CurrentTask() => new RunTask
         {
             Id = NewTaskId(), ProjectPath = _cfg.ProjectPath, UseMock = _cfg.UseMock, Label = _cfg.RunLabel, Mode = _cfg.Mode,
-            DurationSeconds = Length.DurationSeconds, WarmupSeconds = Length.WarmupSeconds, WindowSeconds = Length.WindowSeconds
+            DurationSeconds = Length.DurationSeconds, WarmupSeconds = Length.WarmupSeconds, WindowSeconds = Length.WindowSeconds,
+            UiScenario = _cfg.UiScenario, UiCycles = _cfg.UiCycles
         };
 
         private void BtnStart_Click(object sender, RoutedEventArgs e) => StartRun(_cfg.Mode);
@@ -233,7 +234,10 @@ namespace VdeStress.Gui
                 if (trials.Exists) dir = trials.GetDirectories().OrderByDescending(d => d.CreationTimeUtc).FirstOrDefault()?.FullName ?? dir;
             }
 
-            string csv = new[] { "formal", "attribution" }.Select(d => Path.Combine(dir, d, "resources.csv")).FirstOrDefault(File.Exists);
+            var arms = new DirectoryInfo(Path.Combine(dir, "arms"));
+            if (arms.Exists) dir = arms.GetDirectories().OrderByDescending(d => d.CreationTimeUtc).FirstOrDefault()?.FullName ?? dir;
+
+            string csv = new[] { "formal", "attribution", "ui" }.Select(d => Path.Combine(dir, d, "resources.csv")).FirstOrDefault(File.Exists);
             if (csv != null)
             {
                 if (_csv == null || _csv.Path != csv)
@@ -384,7 +388,7 @@ namespace VdeStress.Gui
             if (run.Action == "verify-mock")
             {
                 Head(rc == 0 ? VerdictStatus.Green : VerdictStatus.Red, rc == 0 ? "自检通过" : rc == null ? "自检没有完成" : "自检没有全部通过");
-                TxtLead.Text = rc == 0 ? "8 组模拟测试的结论都与已知答案一致。" : "请查看下方日志里标为 FAIL 的项目。";
+                TxtLead.Text = rc == 0 ? "10 组模拟测试（含 M7 显示对照与 M8 FlaUI 桌面 UI）全部与已知答案一致。" : "请查看下方日志里标为 FAIL 的项目。";
                 return;
             }
             if (s == null)

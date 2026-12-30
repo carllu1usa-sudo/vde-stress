@@ -1,0 +1,73 @@
+<Window x:Class="VdeStress.MockUi.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        AutomationProperties.AutomationId="RootWindow"
+        Title="MockVDE.tolb"
+        Width="860" Height="560"
+        WindowStartupLocation="CenterScreen"
+        Background="#F5F7FA">
+    <DockPanel Margin="12">
+        <!-- Menu bar mirroring InsWorks.VDE.exe -->
+        <Menu DockPanel.Dock="Top" AutomationProperties.AutomationId="MenuBar" Margin="0,0,0,8">
+            <MenuItem Header="文件(_F)" AutomationProperties.AutomationId="FileMenu">
+                <MenuItem Header="退出(_X)" Click="BtnQuit_Click" />
+            </MenuItem>
+            <MenuItem Header="动作(_A)">
+                <MenuItem Header="运行一次" Click="RunButton_Click" />
+            </MenuItem>
+            <MenuItem Header="配置(_O)" AutomationProperties.AutomationId="MenuOptions" Click="BtnSettings_Click" />
+        </Menu>
+
+        <!-- Toolbar mirroring AesToolBlockView AutomationIds -->
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,10">
+            <Button x:Name="RunButton" AutomationProperties.AutomationId="RunButton"
+                    Content="运行" Width="88" Height="32" Margin="0,0,8,0" Click="RunButton_Click" />
+            <Button x:Name="OperatorModeButton" AutomationProperties.AutomationId="OperatorModeButton"
+                    Content="进入操作员" Width="108" Height="32" Margin="0,0,8,0" Click="OperatorModeButton_Click" />
+            <Button x:Name="ToolsTolbSettings" AutomationProperties.AutomationId="ToolsTolbSettings"
+                    Content="工程设置" Width="96" Height="32" Margin="0,0,8,0" Click="BtnSettings_Click" />
+            <Button x:Name="ToolsTolbTerminals" AutomationProperties.AutomationId="ToolsTolbTerminals"
+                    Content="I/O 端子" Width="96" Height="32" Margin="0,0,8,0" Click="BtnTerminals_Click" />
+            <Button x:Name="SearchButton" AutomationProperties.AutomationId="SearchButton"
+                    Content="查找工具" Width="96" Height="32" Click="BtnSearch_Click" />
+        </StackPanel>
+
+        <!-- Status bar -->
+        <Border DockPanel.Dock="Bottom" BorderBrush="#CBD5E1" BorderThickness="0,1,0,0" Padding="4,8,4,2" Margin="0,10,0,0">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock Text="耗时：" Foreground="#475569" />
+                <TextBlock x:Name="OperatorRunTime" AutomationProperties.AutomationId="OperatorRunTime"
+                           Text="0/0 ms" FontWeight="SemiBold" Margin="0,0,24,0" />
+                <TextBlock Text="状态：" Foreground="#475569" />
+                <TextBlock x:Name="OperatorRunStatus" AutomationProperties.AutomationId="OperatorRunStatus"
+                           Text="Waiting..." FontWeight="SemiBold" Margin="0,0,24,0" />
+                <TextBlock x:Name="ModeStatusText" AutomationProperties.AutomationId="ModeStatusText"
+                           Text="开发模式" Foreground="#2563EB" />
+            </StackPanel>
+        </Border>
+
+        <!-- Tool Tree + Canvas -->
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="260" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Border BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Background="White" Margin="0,0,10,0">
+                <ScrollViewer x:Name="ToolsScrollViewer" AutomationProperties.AutomationId="ToolsScrollViewer">
+                    <StackPanel x:Name="ToolsListPanel" Margin="8">
+                        <TextBlock Text="Toolblock" FontWeight="Bold" Margin="0,0,0,8" />
+                        <Button AutomationProperties.AutomationId="ToolItem_ImageAcquire" Content="ImageFileTool1 (2D)" HorizontalContentAlignment="Left" Padding="8,6" Margin="0,0,0,4" Click="BtnToolEditor_Click" />
+                        <Button AutomationProperties.AutomationId="ToolItem_BlobInspect" Content="BlobTool1 (2D)" HorizontalContentAlignment="Left" Padding="8,6" Margin="0,0,0,4" Click="BtnToolEditor_Click" />
+                        <Button AutomationProperties.AutomationId="ToolItem_Caliper" Content="CaliperTool1 (2D)" HorizontalContentAlignment="Left" Padding="8,6" Margin="0,0,0,4" Click="BtnToolEditor_Click" />
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+            <Border Grid.Column="1" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Background="#1E293B">
+                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                    <TextBlock x:Name="CanvasTitle" Text="Mock InsRecordDisplay" Foreground="#E2E8F0" FontSize="18" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                    <TextBlock x:Name="CanvasDetail" AutomationProperties.AutomationId="CanvasDetail" Text="Ready" Foreground="#94A3B8" Margin="0,8,0,0" HorizontalAlignment="Center" />
+                </StackPanel>
+            </Border>
+        </Grid>
+    </DockPanel>
+</Window>

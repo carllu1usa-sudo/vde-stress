@@ -1,0 +1,22 @@
+<Window x:Class="VdeStress.MockUi.EditorDialogWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        AutomationProperties.AutomationId="ToolEditorDialog"
+        Title="Tool Editor"
+        Width="440" Height="300"
+        WindowStartupLocation="CenterOwner"
+        KeyDown="Window_KeyDown">
+    <DockPanel Margin="16">
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+            <Button x:Name="CloseEditorButton" AutomationProperties.AutomationId="CloseEditorButton"
+                    Content="关闭" Width="88" Height="30" IsCancel="True" Click="CloseEditorButton_Click" />
+        </StackPanel>
+        <StackPanel>
+            <TextBlock x:Name="TxtEditorHeader" AutomationProperties.AutomationId="TxtEditorHeader"
+                       FontSize="16" FontWeight="SemiBold" Margin="0,0,0,10" />
+            <TextBlock Text="阈值参数：" Margin="0,0,0,4" />
+            <TextBox x:Name="TxtParam" AutomationProperties.AutomationId="EditorParamInput" Text="128" Margin="0,0,0,10" />
+            <TextBlock x:Name="TxtCycleInfo" Foreground="#64748B" />
+        </StackPanel>
+    </DockPanel>
+</Window>

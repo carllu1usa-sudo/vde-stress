@@ -46,6 +46,11 @@ jobs:
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           ./dist/vde-stress.exe verify-mock --out runs/mock-verify
           exit $LASTEXITCODE
+      - name: Desktop UI tests (FlaUI.UIA3)
+        shell: pwsh
+        run: |
+          dotnet test tests/VdeStress.UiTests -c Release
+          exit $LASTEXITCODE
       - name: GUI previews
         if: always()
         shell: pwsh

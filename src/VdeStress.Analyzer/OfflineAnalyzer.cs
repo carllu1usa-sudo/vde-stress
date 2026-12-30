@@ -28,6 +28,7 @@ namespace VdeStress.Analyzer
         public ToolBisectReport ToolBisect { get; set; }
         public List<ReloadCycleRecord> ReloadCycles { get; set; } = new List<ReloadCycleRecord>();
         public List<ToolTimingStat> ToolTimings { get; set; } = new List<ToolTimingStat>();
+        public DisplayRunMetrics DisplayMetrics { get; set; }
         public bool IsLegacyLayout { get; set; }
     }
 
@@ -67,7 +68,8 @@ namespace VdeStress.Analyzer
                 ManagedHeapDiff = raw.ManagedHeapDiff,
                 NativeAllocTop = raw.NativeAllocTop,
                 ToolTimelineAttribution = raw.ToolTimeline,
-                ToolBisect = raw.ToolBisect
+                ToolBisect = raw.ToolBisect,
+                DisplayMetrics = raw.DisplayMetrics
             };
 
             if (raw.IsLegacyLayout)
@@ -1070,6 +1072,10 @@ namespace VdeStress.Analyzer
             if (File.Exists(bisPath))
                 data.ToolBisect = Utilities.FromJson<ToolBisectReport>(File.ReadAllText(bisPath, Encoding.UTF8));
 
+            string dispPath = Path.Combine(runDir, "display", DisplayRunMetrics.FileName);
+            if (File.Exists(dispPath))
+                data.DisplayMetrics = Utilities.FromJson<DisplayRunMetrics>(File.ReadAllText(dispPath, Encoding.UTF8));
+
             return data;
         }
 
@@ -1142,7 +1148,7 @@ namespace VdeStress.Analyzer
             return legacy && v == 0.0 ? (double?)null : v;
         }
 
-        private static List<ResourceSample> ReadResourcesCsv(string path)
+        public static List<ResourceSample> ReadResourcesCsv(string path)
         {
             var list = new List<ResourceSample>();
             using (var sr = new StreamReader(path, Encoding.UTF8))

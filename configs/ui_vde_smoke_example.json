@@ -1,0 +1,39 @@
+{
+  "SchemaVersion": "1.0",
+  "Name": "VDE_Desktop_Custom_Smoke",
+  "Description": "基于 FlaUI.UIA3 的 InsWorks.VDE.exe 自定义主流程示例（参考 MinimalWindowsDev/wpf-ui-testing-demo）",
+  "Kind": "custom",
+  "TargetKind": "vde",
+  "ProjectPath": "",
+  "PingIntervalMs": 1000,
+  "MaxP95PingMs": 200.0,
+  "MaxSinglePingMs": 2000.0,
+  "CaptureScreenshots": true,
+  "Steps": [
+    {
+      "Action": "click",
+      "AutomationId": "RunButton",
+      "TimeoutMs": 15000,
+      "DelayAfterMs": 1000,
+      "Note": "点击运行按钮执行一次工程"
+    },
+    {
+      "Action": "screenshot",
+      "Note": "保存运行后主界面截图"
+    },
+    {
+      "Action": "toggle",
+      "AutomationId": "OperatorModeButton",
+      "Optional": true,
+      "DelayAfterMs": 500,
+      "Note": "切换到操作员模式"
+    },
+    {
+      "Action": "toggle",
+      "AutomationId": "OperatorModeButton",
+      "Optional": true,
+      "DelayAfterMs": 500,
+      "Note": "切回开发模式"
+    }
+  ]
+}

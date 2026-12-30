@@ -29,10 +29,12 @@ namespace VdeStress.Common
         public string ProjectPath { get; set; } = "";
         public bool UseMock { get; set; }
         public string Label { get; set; } = "";
-        public string Mode { get; set; } = "run"; // run | diagnose | bisect | reload-cycle | verify
-        public int DurationSeconds { get; set; } = 18000; // of each step when Mode is bisect
+        public string Mode { get; set; } = "run"; // run | diagnose | bisect | reload-cycle | verify | display-ab | ui-test
+        public int DurationSeconds { get; set; } = 18000; // of each step when Mode is bisect; per arm when display-ab
         public int WarmupSeconds { get; set; } = 1200;
         public int WindowSeconds { get; set; } = 300;
+        public string UiScenario { get; set; } = "smoke"; // smoke | live-run | editor-cycle | interrupt | attach | custom
+        public int UiCycles { get; set; } = 20;
 
         [Newtonsoft.Json.JsonIgnore]
         public string Name => UseMock ? "模拟工程" : IsSuite ? Path.GetFileName(ProjectPath).Substring(0, Path.GetFileName(ProjectPath).Length - VerifySuite.Extension.Length) : Path.GetFileNameWithoutExtension(ProjectPath);
@@ -51,7 +53,8 @@ namespace VdeStress.Common
         public RunTask Copy(string id) => new RunTask
         {
             Id = id, ProjectPath = ProjectPath, UseMock = UseMock, Label = Label, Mode = Mode,
-            DurationSeconds = DurationSeconds, WarmupSeconds = WarmupSeconds, WindowSeconds = WindowSeconds
+            DurationSeconds = DurationSeconds, WarmupSeconds = WarmupSeconds, WindowSeconds = WindowSeconds,
+            UiScenario = UiScenario, UiCycles = UiCycles
         };
 
         public string Arguments(RunOptions o)
@@ -60,6 +63,16 @@ namespace VdeStress.Common
             if (Mode == "verify")
                 return "verify" + (UseMock ? " --target mock" : $" --suite {Q(ProjectPath)}") + (string.IsNullOrWhiteSpace(o.VdeRoot) ? "" : $" --vde-root {Q(o.VdeRoot)}")
                     + $" --out {Q(o.OutputRoot)}" + (o.AllowSideEffects ? " --allow-side-effects" : "") + (o.StrictChildException ? " --strict-child-exception" : "");
+            if (Mode == "ui-test")
+            {
+                string scen = string.IsNullOrWhiteSpace(UiScenario) ? "smoke" : UiScenario;
+                string aUi = "ui-test" + (UseMock ? " --target mock" : $" --target vde --project {Q(ProjectPath)}")
+                    + (string.IsNullOrWhiteSpace(o.VdeRoot) ? "" : $" --vde-root {Q(o.VdeRoot)}")
+                    + $" --label {Q(string.IsNullOrWhiteSpace(Label) ? Name : Label)}"
+                    + $" --scenario {Q(scen)} --duration {DurationSeconds} --warmup {WarmupSeconds} --window {WindowSeconds}"
+                    + $" --cycles {Math.Max(1, UiCycles)} --sample-ms {o.SampleMs} --out {Q(o.OutputRoot)}";
+                return aUi;
+            }
             string a = Mode + (UseMock ? " --target mock" : $" --target vde --project {Q(ProjectPath)}") + $" --vde-root {Q(o.VdeRoot)}"
                 + $" --label {Q(string.IsNullOrWhiteSpace(Label) ? Name : Label)}"
                 + (Mode == "bisect" ? $" --step-seconds {DurationSeconds} --strategy auto" : $" --duration {DurationSeconds}")
@@ -75,10 +88,10 @@ namespace VdeStress.Common
 
     public static class RunModes
     {
-        public static readonly string[] All = { "run", "diagnose", "bisect", "reload-cycle" };
+        public static readonly string[] All = { "run", "diagnose", "bisect", "reload-cycle", "display-ab", "ui-test" };
 
         /// <summary>Also what has no duration to choose.</summary>
-        public static readonly string[] ForPlan = { "run", "diagnose", "bisect", "reload-cycle", "verify" };
+        public static readonly string[] ForPlan = { "run", "diagnose", "bisect", "reload-cycle", "display-ab", "ui-test", "verify" };
 
         public static string Name(string mode)
         {
@@ -88,6 +101,8 @@ namespace VdeStress.Common
                 case "bisect": return "工具定位";
                 case "reload-cycle":
                 case "reload": return "反复加载";
+                case "display-ab": return "显示对照";
+                case "ui-test": return "桌面 UI";
                 case "verify": return "结果比对";
                 default: return "标准压测";
             }

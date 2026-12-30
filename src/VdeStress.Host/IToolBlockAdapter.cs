@@ -43,6 +43,8 @@ namespace VdeStress.Host
         void ApplyDisabledTools(IEnumerable<string> disabledToolPaths);
         void EnablePerToolTimeline(ToolTimelineLedger ledger);
         ToolRunCapture ExecuteOnce(int seq, bool extractOutputs);
+        /// <summary>Creates the VDE InsRecord for display rendering when --with-render is enabled; null when unsupported.</summary>
+        object CreateLastRunRecord();
         /// <summary>Also read images, geometry and lists. Slow, so only for comparing results.</summary>
         bool ReadAllOutputs { get; set; }
         /// <summary>Sets a free input terminal or a property, written as "tool path.name".</summary>

@@ -601,6 +601,17 @@ namespace VdeStress.Host
             return cap;
         }
 
+        public object CreateLastRunRecord()
+        {
+            if (_rootBlock == null) return null;
+            try
+            {
+                var m = _rootBlock.GetType().GetMethod("CreateLastRunRecord", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
+                return m?.Invoke(_rootBlock, null);
+            }
+            catch { return null; }
+        }
+
         public void Dispose()
         {
             foreach (var h in _hookedHandlers)

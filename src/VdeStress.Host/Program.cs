@@ -168,6 +168,7 @@ namespace VdeStress.Host
 
             var adapter = CreateAdapter(config);
             adapter.InitializeAndLoad(config, workingProject);
+            RenderDisplaySession displaySession = config.WithRender ? new RenderDisplaySession(config, runDir) : null;
 
             long qInitEnd = Win32Native.GetQpcTicks();
             summary.InitDurationSeconds = (qInitEnd - qInitStart) / (double)Math.Max(1, shared.QpcFreq);
@@ -259,6 +260,11 @@ namespace VdeStress.Host
                     mmf?.Write(ref shared);
 
                     ToolRunCapture cap = adapter.ExecuteOnce(seq, extractScalars);
+                    if (displaySession != null)
+                    {
+                        bool isLastPlanned = config.MaxIterations > 0 && seq >= config.MaxIterations;
+                        displaySession.RenderFrame(seq, adapter.CreateLastRunRecord(), forceCaptureSnapshot: seq == 1 || isLastPlanned);
+                    }
 
                     for (int ti = 0; ti < cap.NodeTimings.Count; ti++)
                     {
@@ -463,6 +469,14 @@ namespace VdeStress.Host
                 double meanRunMs = summary.TotalIterations > 0 ? (summary.PureAlgorithmSeconds * 1000.0 / summary.TotalIterations) : 0.0;
                 toolTimings.WriteCsv(toolTimingsCsvPath, meanRunMs);
             }
+            if (displaySession != null)
+            {
+                // Capture one final snapshot before sealing so FirstLastDiff always compares the actual end of the run
+                if (seq > 1)
+                    displaySession.RenderFrame(seq, adapter.CreateLastRunRecord(), forceCaptureSnapshot: true);
+                double wallForDisp = firstRunQpc > 0 ? (lastRunEndQpc - firstRunQpc) / (double)Math.Max(1, shared.QpcFreq) : 0.0;
+                displaySession.FinalizeAndWrite(runDir, wallForDisp);
+            }
 
             // Seal formal phase BEFORE any post-run attribution GC!
             summary.ActualRunWallSeconds = firstRunQpc > 0
@@ -564,7 +578,9 @@ namespace VdeStress.Host
                 shared.LastHeartbeatQpc = Win32Native.GetQpcTicks();
                 mmf?.Write(ref shared);
 
-                // Stage 2a: Explicit Dispose of ToolBlock
+                // Stage 2a: Explicit Dispose of ToolBlock (and M7 display window if active)
+                displaySession?.Dispose();
+                displaySession = null;
                 adapter.Dispose();
                 layers.Checkpoints.Add(CaptureCheckpoint("Stage2a_PostDispose", seq, forcedGc: false, note: "显式调用 ToolBlock.Dispose() 后"));
 
@@ -579,6 +595,8 @@ namespace VdeStress.Host
             }
             else
             {
+                displaySession?.Dispose();
+                displaySession = null;
                 adapter.Dispose();
                 adapter.ReleaseAllReferences();
             }

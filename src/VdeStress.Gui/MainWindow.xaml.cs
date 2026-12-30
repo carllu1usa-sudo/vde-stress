@@ -43,6 +43,8 @@ namespace VdeStress.Gui
 
             TxtProject.Text = _cfg.ProjectPath;
             ModeOption(_cfg.Mode).IsChecked = true;
+            SelectUiScenario(_cfg.UiScenario);
+            NumUiCycles.Value = Math.Max(1, _cfg.UiCycles);
             LoadPlan();
             _loading = false;
             RefreshChrome();
@@ -99,7 +101,44 @@ namespace VdeStress.Gui
         // ---------------------------------------------------------------- set-up page
 
         private RadioButton ModeOption(string mode) =>
-            mode == "diagnose" ? OptDiagnose : mode == "bisect" ? OptBisect : mode == "reload-cycle" ? OptReload : OptRun;
+            mode == "diagnose" ? OptDiagnose
+            : mode == "bisect" ? OptBisect
+            : mode == "reload-cycle" ? OptReload
+            : mode == "display-ab" ? OptDisplayAb
+            : mode == "ui-test" ? OptUiTest
+            : OptRun;
+
+        private void SelectUiScenario(string scenario)
+        {
+            string want = string.IsNullOrWhiteSpace(scenario) ? "smoke" : scenario;
+            for (int i = 0; i < CmbUiScenario.Items.Count; i++)
+            {
+                if (CmbUiScenario.Items[i] is ComboBoxItem ci && string.Equals(ci.Tag as string, want, StringComparison.OrdinalIgnoreCase))
+                {
+                    CmbUiScenario.SelectedIndex = i;
+                    return;
+                }
+            }
+            if (CmbUiScenario.Items.Count > 0) CmbUiScenario.SelectedIndex = 0;
+        }
+
+        private void CmbUiScenario_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_loading) return;
+            if (CmbUiScenario.SelectedItem is ComboBoxItem ci && ci.Tag is string tag)
+            {
+                _cfg.UiScenario = tag;
+                SaveSettings();
+                RefreshSetup();
+            }
+        }
+
+        private void NumUiCycles_ValueChanged(object sender, NumberBoxValueChangedEventArgs e)
+        {
+            if (_loading || NumUiCycles.Value == null) return;
+            _cfg.UiCycles = Math.Max(1, (int)NumUiCycles.Value.Value);
+            SaveSettings();
+        }
 
         private RunLength Length => _cfg.LengthFor(_cfg.Mode);
 
@@ -119,21 +158,29 @@ namespace VdeStress.Gui
             RefreshSetup();
         }
 
-        private bool ProjectReady => _cfg.UseMock || _preview || (File.Exists(_cfg.ProjectPath) && _cfg.ProjectPath.EndsWith(".tolb", StringComparison.OrdinalIgnoreCase));
+        private bool ProjectReady =>
+            _cfg.UseMock || _preview
+            || (_cfg.Mode == "ui-test" && string.Equals(_cfg.UiScenario, "attach", StringComparison.OrdinalIgnoreCase))
+            || (File.Exists(_cfg.ProjectPath) && _cfg.ProjectPath.EndsWith(".tolb", StringComparison.OrdinalIgnoreCase));
 
         private void RefreshSetup()
         {
             string mode = _cfg.Mode;
             var len = Length;
 
-            TxtProject.IsEnabled = !_cfg.UseMock;
-            BtnPreflight.IsEnabled = ProjectReady && !_preflightRunning;
-            if (_cfg.UseMock) Hint("正在使用内置模拟工程，可在“设置”里关闭。");
+            bool isUiAttach = mode == "ui-test" && string.Equals(_cfg.UiScenario, "attach", StringComparison.OrdinalIgnoreCase);
+            PanelUiScenario.Visibility = Show(mode == "ui-test");
+            PanelUiCycles.Visibility = Show(mode == "ui-test" && string.Equals(_cfg.UiScenario, "editor-cycle", StringComparison.OrdinalIgnoreCase));
+
+            TxtProject.IsEnabled = !_cfg.UseMock && !isUiAttach;
+            BtnPreflight.IsEnabled = ProjectReady && !_preflightRunning && !isUiAttach;
+            if (isUiAttach) Hint("将自动附加到本机正在运行的 InsWorks.VDE.exe 进程进行监测，不修改工程也不操作界面。");
+            else if (_cfg.UseMock) Hint("正在使用内置模拟工程，可在“设置”里关闭。");
             else if (_cfg.ProjectPath.Length == 0) Hint("");
             else if (!ProjectReady) Hint(File.Exists(_cfg.ProjectPath) ? "这不是 .tolb 工程文件。" : "找不到这个文件。", "StBad");
             else Hint(_preview ? "38.2 MB。只在副本上运行，不会修改原文件。" : $"{new FileInfo(_cfg.ProjectPath).Length / 1048576.0:N1} MB。只在副本上运行，不会修改原文件。");
 
-            TxtLengthTitle.Text = mode == "bisect" ? "每一步跑多久" : "跑多久";
+            TxtLengthTitle.Text = mode == "bisect" ? "每一步跑多久" : mode == "display-ab" ? "每组跑多久（关闭 + 开启显示）" : "跑多久";
             PanelLengths.Children.Clear();
             RadioButton Choice(string text, RunLength p, bool on)
             {
@@ -295,7 +342,7 @@ namespace VdeStress.Gui
             Row("使用内置模拟工程", "不需要 VDE，用来熟悉流程。", Toggle(() => _cfg.UseMock, v => _cfg.UseMock = v));
             var self = new Wpf.Ui.Controls.Button { Content = "运行自检" };
             self.Click += (s, e) => StartRun("verify-mock");
-            Row("检查本工具是否可靠", "用 7 个已知答案的模拟工程验证测量和判定，约需几分钟。", self);
+            Row("检查本工具是否可靠", "用 10 个已知答案的模拟工程（含 M7 显示对照与 M8 FlaUI 桌面测试）验证测量和判定。", self);
         }
 
         private void Section(string title)

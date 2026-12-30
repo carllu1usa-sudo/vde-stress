@@ -237,6 +237,101 @@ namespace VdeStress.Cli
                 return (ok, $"首次={first.Rc}, 确认后={again.Rc}, 换图={changedImage.Rc}, 首轮就错={wrong.Cases[0].Status}, 漂移输出={drift.Cases[1].Unstable.Count}, 崩溃={crash.Cases.Count(c => c.Status == VerdictStatus.Red)}/2", Path.Combine(changedImage.Dir, "analysis", "report.html"));
             }));
 
+            // Case 9: M7 Display A/B (clean baseline + approve + overlay pixel shift detection + GDI handle leak detection)
+            if (Wanted("9")) results.Add(RunCase("9. M7 显示对照 -> 干净基线 + 叠加偏移像素比对 + GDI 泄漏检出", () =>
+            {
+                string m7Root = Path.Combine(outRoot, "case9_display_ab");
+                Directory.CreateDirectory(m7Root);
+
+                // 9a: Clean A/B run -> approve first snapshot as baseline
+                var cleanCfg = BaseMockConfig(m7Root, "m7_clean", "display-ab", maxIter: 20, warmupIter: 4);
+                cleanCfg.Mock.BaseWorkMs = 10;
+                cleanCfg.DisplayMaxGdiDelta = 40;
+                var (rcClean, dirClean, sumClean) = DisplayAbRunner.Execute(cleanCfg, quiet: true);
+                string basePng = Path.Combine(m7Root, "approved_baseline.png");
+                string firstSnap = Path.Combine(dirClean, "arms");
+                var snapFile = Directory.GetFiles(firstSnap, "snapshot-first.png", SearchOption.AllDirectories).FirstOrDefault();
+                if (!string.IsNullOrEmpty(snapFile)) File.Copy(snapFile, basePng, overwrite: true);
+
+                // 9b: Re-run with baseline + injected GDI leak (5 GDI brushes/frame -> ~100 GDI) + 12px overlay shift!
+                var faultCfg = BaseMockConfig(m7Root, "m7_fault", "display-ab", maxIter: 20, warmupIter: 4);
+                faultCfg.Mock.BaseWorkMs = 10;
+                faultCfg.Mock.MockGdiLeakPerRender = 5;
+                faultCfg.Mock.MockOverlayShiftPx = 12;
+                faultCfg.DisplayBaselineImagePath = basePng;
+                faultCfg.DisplayMaxGdiDelta = 30;
+                faultCfg.DisplayMaxMismatchPct = 0.5;
+                var (rcFault, dirFault, sumFault) = DisplayAbRunner.Execute(faultCfg, quiet: true);
+
+                bool cleanOk = rcClean == ExitCodes.Pass && sumClean != null && sumClean.BlankScreenFrames == 0 && !string.IsNullOrEmpty(snapFile);
+                bool gdiCaught = sumFault != null && sumFault.ExtraGdiDelta >= 40
+                    && sumFault.Verdicts.Any(v => v.Dimension == "显示资源泄漏" && v.Status == VerdictStatus.Red);
+                bool diffCaught = sumFault != null && sumFault.Verdicts.Any(v => v.Dimension == "叠加图形比对" && v.Status == VerdictStatus.Red);
+                bool ok = cleanOk && rcFault == ExitCodes.Fail && gdiCaught && diffCaught;
+                return (ok, $"干净={rcClean}(FPS={sumClean?.EffectiveFps:F1}); 故障={rcFault}(GDI净差={sumFault?.ExtraGdiDelta:+0;-0;0}, 像素超差检出={diffCaught})", Path.Combine(dirFault, "analysis", "report.html"));
+            }));
+
+            // Case 10: M8 Desktop UI Automation (FlaUI.UIA3 Smoke + Editor Cycle Leak + WM_NULL UI Hang Detection)
+            if (Wanted("10")) results.Add(RunCase("10. M8 桌面 UI (FlaUI.UIA3) -> 主流程 + 编辑窗泄漏(ClrMD/GDI) + UI假死探针", () =>
+            {
+                string m8Root = Path.Combine(outRoot, "case10_ui_test");
+                Directory.CreateDirectory(m8Root);
+
+                // 10a: Clean smoke workflow
+                var smokeCfg = new StressConfig
+                {
+                    TargetKind = "mock",
+                    Mode = "ui-test",
+                    UiScenario = "smoke",
+                    RunLabel = "m8_smoke",
+                    OutputRoot = m8Root,
+                    SampleIntervalMs = 250
+                };
+                var (rcSmoke, dirSmoke, sumSmoke) = UiTestRunner.Execute(smokeCfg, quiet: true);
+
+                // 10b: Editor-cycle with intentional window + GDI leak
+                var leakCfg = new StressConfig
+                {
+                    TargetKind = "mock",
+                    Mode = "ui-test",
+                    UiScenario = "editor-cycle",
+                    UiCycles = 6,
+                    RunLabel = "m8_editor_leak",
+                    OutputRoot = m8Root,
+                    SampleIntervalMs = 250,
+                    UiAllowedMiBPerCycle = 0.5,
+                    UiAllowedGdiPerCycle = 1.0,
+                    Mock = new MockScenarioOptions { MockUiLeakWindow = true, MockUiLeakGdiPerCycle = 6 }
+                };
+                var (rcLeak, dirLeak, sumLeak) = UiTestRunner.Execute(leakCfg, quiet: true);
+
+                // 10c: Live-run with intentional 2400 ms UI thread hang -> WM_NULL probe catches Hang!
+                var hangCfg = new StressConfig
+                {
+                    TargetKind = "mock",
+                    Mode = "ui-test",
+                    UiScenario = "live-run",
+                    DurationSeconds = 5,
+                    RunLabel = "m8_hang",
+                    OutputRoot = m8Root,
+                    SampleIntervalMs = 250,
+                    UiMaxP95PingMs = 200,
+                    UiMaxSinglePingMs = 1500,
+                    Mock = new MockScenarioOptions { MockUiHangMs = 2200 }
+                };
+                var (rcHang, dirHang, sumHang) = UiTestRunner.Execute(hangCfg, quiet: true);
+
+                bool smokeOk = rcSmoke == ExitCodes.Pass && sumSmoke != null && sumSmoke.RequiredStepsFailed == 0 && sumSmoke.HangCount == 0;
+                bool leakCaught = rcLeak == ExitCodes.Fail && sumLeak != null
+                    && sumLeak.Verdicts.Any(v => v.Dimension == "编辑窗泄漏" && v.Status == VerdictStatus.Red)
+                    && (sumLeak.SurvivingWindowObjectsDelta >= 3 || sumLeak.GdiDelta >= 18);
+                bool hangCaught = rcHang == ExitCodes.Fail && sumHang != null
+                    && sumHang.Verdicts.Any(v => v.Dimension == "UI 线程响应" && v.Status == VerdictStatus.Red)
+                    && (sumHang.HangCount >= 1 || sumHang.PingMaxMs >= 1500);
+                bool ok = smokeOk && leakCaught && hangCaught;
+                return (ok, $"冒烟={rcSmoke}(P95={sumSmoke?.PingP95Ms:F1}ms); 编辑窗泄漏={rcLeak}(WinObj+{sumLeak?.SurvivingWindowObjectsDelta}, GDI+{sumLeak?.GdiDelta}); 假死={rcHang}(MaxPing={sumHang?.PingMaxMs:F0}ms, Hangs={sumHang?.HangCount})", Path.Combine(dirLeak, "analysis", "report.html"));
+            }));
+
             Console.WriteLine();
             Console.WriteLine("----------------------------- 验收汇总 -----------------------------");
             int passed = 0;

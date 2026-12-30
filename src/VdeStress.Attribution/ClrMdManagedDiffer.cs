@@ -226,6 +226,66 @@ namespace VdeStress.Attribution
             return found;
         }
 
+        /// <summary>
+        /// Filters two ClrMD snapshots to managed Window/Dialog/Editor/Form/View types to catch M8-R UI object leaks.
+        /// </summary>
+        public static List<UiWindowObjectDiff> DiffWindowObjectCounts(ManagedHeapSnapshot baseline, ManagedHeapSnapshot end)
+        {
+            var result = new List<UiWindowObjectDiff>();
+            if (baseline == null || end == null) return result;
+
+            bool IsWindowOrEditorType(string typeName)
+            {
+                if (string.IsNullOrEmpty(typeName)) return false;
+                // Exclude low-level CLR/WPF infrastructure primitives that are not actual windows/editors
+                if (typeName.StartsWith("System.Windows.Media.", StringComparison.Ordinal) ||
+                    typeName.StartsWith("System.Windows.Input.", StringComparison.Ordinal) ||
+                    typeName.StartsWith("MS.Internal.", StringComparison.Ordinal) ||
+                    typeName.EndsWith("[]", StringComparison.Ordinal) ||
+                    typeName.Contains("EventArgs") ||
+                    typeName.Contains("EventHandler") ||
+                    typeName.Contains("Style") ||
+                    typeName.Contains("Chrome"))
+                    return false;
+
+                string shortName = typeName;
+                int dot = shortName.LastIndexOf('.');
+                if (dot >= 0) shortName = shortName.Substring(dot + 1);
+
+                return shortName.EndsWith("Window", StringComparison.Ordinal)
+                    || shortName.EndsWith("Dialog", StringComparison.Ordinal)
+                    || shortName.EndsWith("Editor", StringComparison.Ordinal)
+                    || shortName.EndsWith("Form", StringComparison.Ordinal)
+                    || shortName.Contains("ToolBlockView")
+                    || shortName.Contains("ToolEditor");
+            }
+
+            var all = new HashSet<string>(baseline.Types.Keys, StringComparer.Ordinal);
+            foreach (var k in end.Types.Keys) all.Add(k);
+
+            foreach (var t in all)
+            {
+                if (!IsWindowOrEditorType(t)) continue;
+                baseline.Types.TryGetValue(t, out var b);
+                end.Types.TryGetValue(t, out var e);
+                long bc = b?.Count ?? 0;
+                long ec = e?.Count ?? 0;
+                if (bc == 0 && ec == 0) continue;
+                result.Add(new UiWindowObjectDiff
+                {
+                    TypeName = t,
+                    BaselineCount = bc,
+                    EndCount = ec,
+                    DeltaCount = ec - bc
+                });
+            }
+
+            return result
+                .OrderByDescending(x => x.DeltaCount)
+                .ThenByDescending(x => x.EndCount)
+                .ToList();
+        }
+
         private static string FormatRootLabel(ClrRoot root)
         {
             string kind = root.RootKind.ToString();

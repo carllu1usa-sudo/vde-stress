@@ -101,6 +101,12 @@ namespace VdeStress.Cli
                         return CmdVerify(opts);
                     case "approve":
                         return CmdApprove(opts);
+                    case "display-ab":
+                        return CmdDisplayAb(opts);
+                    case "approve-display":
+                        return CmdApproveDisplay(opts);
+                    case "ui-test":
+                        return CmdUiTest(opts);
                     case "verify-mock":
                         return CmdVerifyMock(opts);
                     default:
@@ -155,6 +161,25 @@ namespace VdeStress.Cli
             if (opts.ContainsKey("strict-child-exception")) cfg.StrictChildExceptionWhenAccept = true;
             if (opts.ContainsKey("fail-on-warn")) cfg.FailOnWarn = true;
             if (opts.ContainsKey("no-baseline-gc")) cfg.AlignBaseline = false;
+
+            // M7 Display options
+            if (opts.ContainsKey("with-render")) cfg.WithRender = true;
+            if (opts.TryGetValue("baseline-image", out var bi)) cfg.DisplayBaselineImagePath = bi;
+            if (opts.TryGetValue("max-render-overhead-ms", out var mro) && double.TryParse(mro, NumberStyles.Float, CultureInfo.InvariantCulture, out double mrov)) cfg.DisplayMaxOverheadMs = mrov;
+            if (opts.TryGetValue("min-fps", out var mfps) && double.TryParse(mfps, NumberStyles.Float, CultureInfo.InvariantCulture, out double mfpsv)) cfg.DisplayMinFps = mfpsv;
+            if (opts.TryGetValue("pixel-tol", out var pt) && int.TryParse(pt, out int ptv)) cfg.DisplayPixelChannelTolerance = ptv;
+            if (opts.TryGetValue("max-mismatch-pct", out var mmp) && double.TryParse(mmp, NumberStyles.Float, CultureInfo.InvariantCulture, out double mmpv)) cfg.DisplayMaxMismatchPct = mmpv;
+            if (opts.TryGetValue("max-gdi-delta", out var mgd) && int.TryParse(mgd, out int mgdv)) cfg.DisplayMaxGdiDelta = mgdv;
+            if (opts.TryGetValue("max-user-delta", out var mud) && int.TryParse(mud, out int mudv)) cfg.DisplayMaxUserDelta = mudv;
+
+            // M8 Desktop UI options
+            if (opts.TryGetValue("scenario", out var sc)) cfg.UiScenario = sc;
+            if (opts.TryGetValue("scenario-file", out var scf)) { cfg.UiScenarioFile = scf; cfg.UiScenario = "custom"; }
+            if (opts.TryGetValue("cycles", out var ucyc) && int.TryParse(ucyc, out int ucycv) && ucycv > 0) cfg.UiCycles = ucycv;
+            if (opts.TryGetValue("pid", out var apid) && int.TryParse(apid, out int apidv) && apidv > 0) { cfg.UiAttachPid = apidv; cfg.UiScenario = "attach"; }
+            if (opts.TryGetValue("attach-name", out var aname)) { cfg.UiAttachProcessName = aname; cfg.UiScenario = "attach"; }
+            if (opts.TryGetValue("max-p95-ping-ms", out var mp95) && double.TryParse(mp95, NumberStyles.Float, CultureInfo.InvariantCulture, out double mp95v)) cfg.UiMaxP95PingMs = mp95v;
+            if (opts.TryGetValue("max-single-ping-ms", out var msng) && double.TryParse(msng, NumberStyles.Float, CultureInfo.InvariantCulture, out double msngv)) cfg.UiMaxSinglePingMs = msngv;
 
             if (string.IsNullOrWhiteSpace(cfg.RunLabel) && !string.IsNullOrWhiteSpace(cfg.ProjectPath))
                 cfg.RunLabel = Path.GetFileNameWithoutExtension(cfg.ProjectPath);
@@ -317,6 +342,8 @@ namespace VdeStress.Cli
             }
 
             if (File.Exists(VerifyFiles.Run(runDir))) return VerifyRunner.Reanalyze(runDir);
+            if (File.Exists(DisplayAbFiles.Data(runDir))) return DisplayAbRunner.Reanalyze(runDir);
+            if (File.Exists(UiTestFiles.Run(runDir))) return UiTestRunner.Reanalyze(runDir);
 
             double? tol = opts.TryGetValue("tolerance", out var ts) && double.TryParse(ts, NumberStyles.Float, CultureInfo.InvariantCulture, out double tv) ? tv : (double?)null;
             double? slow = opts.TryGetValue("slow-ms", out var ss) && double.TryParse(ss, NumberStyles.Float, CultureInfo.InvariantCulture, out double sv) ? sv : (double?)null;
@@ -544,6 +571,42 @@ namespace VdeStress.Cli
             return VerifyRunner.Approve(runDir, opts.TryGetValue("case", out var c) ? c : "", opts.TryGetValue("by", out var by) ? by : Environment.UserName);
         }
 
+        private static int CmdDisplayAb(Dictionary<string, string> opts)
+        {
+            var cfg = LoadOrBuildConfig(opts, "display-ab");
+            if (!opts.ContainsKey("duration") && !opts.ContainsKey("max-iter") && !opts.ContainsKey("config"))
+            {
+                cfg.DurationSeconds = 300;
+                cfg.WarmupSeconds = 30;
+                cfg.TroughWindowSeconds = 30;
+            }
+            var (rc, _, _) = DisplayAbRunner.Execute(cfg, quiet: false);
+            return rc;
+        }
+
+        private static int CmdApproveDisplay(Dictionary<string, string> opts)
+        {
+            if (!opts.TryGetValue("run-dir", out string runDir))
+            {
+                Console.Error.WriteLine("用 --run-dir 指定一次显示对照（display-ab）或带渲染压测的文件夹。");
+                return ExitCodes.PreflightError;
+            }
+            return DisplayAbRunner.ApproveBaseline(runDir);
+        }
+
+        private static int CmdUiTest(Dictionary<string, string> opts)
+        {
+            var cfg = LoadOrBuildConfig(opts, "ui-test");
+            if (!opts.ContainsKey("duration") && !opts.ContainsKey("config"))
+            {
+                cfg.DurationSeconds = 60;
+                cfg.WarmupSeconds = 10;
+                cfg.TroughWindowSeconds = 10;
+            }
+            var (rc, _, _) = UiTestRunner.Execute(cfg, quiet: false);
+            return rc;
+        }
+
         private static int CmdVerifyMock(Dictionary<string, string> opts)
         {
             string outDir = opts.TryGetValue("out", out string o) ? o : Path.Combine(Directory.GetCurrentDirectory(), "mock-verification-runs");
@@ -555,8 +618,14 @@ namespace VdeStress.Cli
             Console.WriteLine(@"VDE 算法工程连续压测与内存增长归因工具 v1.2
 用法:
   vde-stress preflight   --project <tolb> [--vde-root <dir>] [--target vde|mock] [--allow-side-effects]
-  vde-stress run         --project <tolb> [--duration 18000] [--warmup 1200] [--out <dir>] [--config <json>]
+  vde-stress run         --project <tolb> [--duration 18000] [--warmup 1200] [--with-render] [--out <dir>] [--config <json>]
                          [--allowed-growth <MiB/时，默认 1>] [--fail-on-warn] [--log-file <path>]
+  vde-stress display-ab  --project <tolb> [--duration 300] [--warmup 30] [--baseline-image <png>] [--out <dir>]
+                         M7 显示对照：同工程对比关闭显示与开启 InsRecordDisplayControl 渲染的内存/GDI/USER/耗时/画面差异
+  vde-stress approve-display --run-dir <dir>   把渲染快照确认为 M7-F 图形叠加基准图
+  vde-stress ui-test     --scenario smoke|live-run|editor-cycle|interrupt|attach|custom [--project <tolb>] [--cycles 20]
+                         [--duration 300] [--pid <pid> | --attach-name InsWorks.VDE] [--scenario-file <json>] [--target vde|mock]
+                         M8 桌面 UI 测试（FlaUI.UIA3 + WM_NULL 响应探针 + ClrMD 编辑窗泄漏检查）
   vde-stress diagnose    --project <tolb> [--duration 2400] [--warmup 300] [--from-run <dir>] [--symbol-path <pdb>]
   vde-stress bisect      --project <tolb> [--strategy auto|timeline|bisect] [--step-seconds 300] [--from-run <dir>]
   vde-stress reload-cycle --project <tolb> [--duration 1800] [--cycles <次数>] [--runs-per-cycle 3]
