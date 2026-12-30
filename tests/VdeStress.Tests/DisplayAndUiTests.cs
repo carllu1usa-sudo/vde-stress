@@ -116,59 +116,13 @@ namespace VdeStress.Tests
         }
 
         [Fact]
-        public void UiTestJudge_catches_hang_and_editor_window_leak()
-        {
-            var run = new UiTestRunData
-            {
-                Scenario = new UiScenarioSpec { Name = "EditorTest", Kind = "editor-cycle", MaxP95PingMs = 200, MaxSinglePingMs = 2000, AllowedMiBPerCycle = 0.5, AllowedGdiPerCycle = 1.0, MaxAllowedWindowObjectsDelta = 2 },
-                TargetExe = "InsWorks.VDE.exe",
-                TargetPid = 1234,
-                MasterUnchanged = true,
-                Steps = { new UiStepResult { Index = 1, Action = "editor-cycle", Target = "ToolsTolbSettings", Passed = true } }
-            };
-
-            for (int i = 1; i <= 10; i++)
-            {
-                run.Pings.Add(new UiPingSample { Sample = i, ElapsedSeconds = i, PingMs = 8.0 + (i % 3), Alive = true });
-                run.EditorCycles.Add(new UiEditorCycleSample
-                {
-                    Cycle = i, EditorName = "ToolsTolbSettings", OpenSucceeded = true, CloseSucceeded = true,
-                    OpenMs = 45, CloseMs = 20,
-                    PrivateBytes = (100L + i * 2L) * 1024 * 1024, // +2 MiB per cycle leak!
-                    GdiObjects = 60 + i * 5,
-                    UserObjects = 30
-                });
-            }
-            run.WindowObjectDiffs.Add(new UiWindowObjectDiff { TypeName = "VdeStress.MockUi.EditorDialogWindow", BaselineCount = 0, EndCount = 10, DeltaCount = 10 });
-
-            var sum = UiTestJudge.Evaluate(run);
-            Assert.Equal(VerdictStatus.Red, sum.OverallStatus);
-            Assert.Equal(ExitCodes.Fail, sum.RecommendedExitCode);
-            Assert.Contains(sum.Verdicts, v => v.Dimension == "UI 线程响应" && v.Status == VerdictStatus.Green);
-            Assert.Contains(sum.Verdicts, v => v.Dimension == "编辑窗泄漏" && v.Status == VerdictStatus.Red);
-
-            // Inject a 2500ms UI hang -> UI 线程响应 becomes Red
-            run.Pings.Add(new UiPingSample { Sample = 11, ElapsedSeconds = 11, PingMs = 2500, TimedOut = true, Hung = true, Alive = true });
-            var hungSum = UiTestJudge.Evaluate(run);
-            Assert.Contains(hungSum.Verdicts, v => v.Dimension == "UI 线程响应" && v.Status == VerdictStatus.Red);
-
-            string html = UiTestReport.Build(run, hungSum, Path.GetTempPath());
-            Assert.Contains("桌面 UI 测试报告（M8）", html);
-            Assert.Contains("EditorDialogWindow", html);
-        }
-
-        [Fact]
-        public void QueueTask_builds_valid_cli_args_for_display_ab_and_ui_test()
+        public void QueueTask_builds_valid_cli_args_for_display_ab_and_editor_sweep()
         {
             var opts = new RunOptions { VdeRoot = @"C:\VDE", OutputRoot = @"D:\runs", SampleMs = 1000, AllowedGrowthMiBPerHour = 1.0 };
             var m7 = new RunTask { Id = "a", ProjectPath = @"D:\a.tolb", Mode = "display-ab", DurationSeconds = 300, WarmupSeconds = 30, WindowSeconds = 30 };
-            var m8 = new RunTask { Id = "b", ProjectPath = @"D:\a.tolb", Mode = "ui-test", UiScenario = "editor-cycle", UiCycles = 50, DurationSeconds = 300, WarmupSeconds = 30, WindowSeconds = 30 };
 
             Assert.StartsWith("display-ab --target vde", m7.Arguments(opts));
             Assert.Contains("--duration 300", m7.Arguments(opts));
-            Assert.StartsWith("ui-test --target vde", m8.Arguments(opts));
-            Assert.Contains("--scenario \"editor-cycle\"", m8.Arguments(opts));
-            Assert.Contains("--cycles 50", m8.Arguments(opts));
 
             var swAll = new RunTask { Id = "c", ProjectPath = @"D:\a.tolb", Mode = "editor-sweep", SweepScope = "all-tools", SweepRepeat = 2 };
             string swArgs = swAll.Arguments(opts);

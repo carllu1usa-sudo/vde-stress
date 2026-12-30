@@ -52,13 +52,10 @@ namespace VdeStress.Common
         public double DriftDelta { get; set; } = 0.0;
         public int RejectEveryN { get; set; } = 0;
         public int LeakBytesPerLoad { get; set; } = 0;
-        // M7 Display & M8 UI synthetic fault knobs
+        // M7 Display synthetic fault knobs
         public int MockGdiLeakPerRender { get; set; } = 0;
         public int MockOverlayShiftPx { get; set; } = 0;
         public int MockBlankScreenAfterRun { get; set; } = 0;
-        public bool MockUiLeakWindow { get; set; } = false;
-        public int MockUiLeakGdiPerCycle { get; set; } = 0;
-        public int MockUiHangMs { get; set; } = 0;
     }
 
     public class StressConfig
@@ -157,18 +154,6 @@ namespace VdeStress.Common
         public double DisplayMinFps { get; set; } = 0.0;
         public int DisplayMaxGdiDelta { get; set; } = 50;
         public int DisplayMaxUserDelta { get; set; } = 50;
-
-        // M8: Desktop UI automation (FlaUI.UIA3) & responsiveness probe options
-        public string UiScenario { get; set; } = "smoke"; // smoke | live-run | editor-cycle | interrupt | attach | custom
-        public string UiScenarioFile { get; set; } = "";
-        public int UiCycles { get; set; } = 20;
-        public int UiAttachPid { get; set; } = 0;
-        public string UiAttachProcessName { get; set; } = "";
-        public double UiMaxP95PingMs { get; set; } = 200.0;
-        public double UiMaxSinglePingMs { get; set; } = 2000.0;
-        public double UiAllowedMiBPerCycle { get; set; } = 1.0;
-        public double UiAllowedGdiPerCycle { get; set; } = 2.0;
-        public double UiAllowedUserPerCycle { get; set; } = 2.0;
 
         // Mock SUT options
         public MockScenarioOptions Mock { get; set; } = new MockScenarioOptions();

@@ -38,10 +38,7 @@ namespace VdeStress.Gui
         public RunLength Bisect { get; set; } = new RunLength(300, 60, 30);
         public RunLength Reload { get; set; } = new RunLength(1800, 0, 30);
         public RunLength DisplayAb { get; set; } = new RunLength(300, 30, 30);
-        public RunLength UiTest { get; set; } = new RunLength(300, 30, 30);
         public RunLength EditorSweep { get; set; } = new RunLength(600, 0, 30);
-        public string UiScenario { get; set; } = "smoke";
-        public int UiCycles { get; set; } = 20;
         public string SweepScope { get; set; } = "project";
         public int SweepRepeat { get; set; } = 1;
         public string QueueStart { get; set; } = "";
@@ -53,7 +50,6 @@ namespace VdeStress.Gui
             : mode == "bisect" ? Bisect
             : mode == "reload-cycle" ? Reload
             : mode == "display-ab" ? DisplayAb
-            : mode == "ui-test" ? UiTest
             : mode == "editor-sweep" ? EditorSweep
             : Run;
 

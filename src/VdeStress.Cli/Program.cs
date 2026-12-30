@@ -105,8 +105,6 @@ namespace VdeStress.Cli
                         return CmdDisplayAb(opts);
                     case "approve-display":
                         return CmdApproveDisplay(opts);
-                    case "ui-test":
-                        return CmdUiTest(opts);
                     case "editor-sweep":
                         return CmdEditorSweep(opts);
                     case "verify-mock":
@@ -173,15 +171,6 @@ namespace VdeStress.Cli
             if (opts.TryGetValue("max-mismatch-pct", out var mmp) && double.TryParse(mmp, NumberStyles.Float, CultureInfo.InvariantCulture, out double mmpv)) cfg.DisplayMaxMismatchPct = mmpv;
             if (opts.TryGetValue("max-gdi-delta", out var mgd) && int.TryParse(mgd, out int mgdv)) cfg.DisplayMaxGdiDelta = mgdv;
             if (opts.TryGetValue("max-user-delta", out var mud) && int.TryParse(mud, out int mudv)) cfg.DisplayMaxUserDelta = mudv;
-
-            // M8 Desktop UI options
-            if (opts.TryGetValue("scenario", out var sc)) cfg.UiScenario = sc;
-            if (opts.TryGetValue("scenario-file", out var scf)) { cfg.UiScenarioFile = scf; cfg.UiScenario = "custom"; }
-            if (opts.TryGetValue("cycles", out var ucyc) && int.TryParse(ucyc, out int ucycv) && ucycv > 0) cfg.UiCycles = ucycv;
-            if (opts.TryGetValue("pid", out var apid) && int.TryParse(apid, out int apidv) && apidv > 0) { cfg.UiAttachPid = apidv; cfg.UiScenario = "attach"; }
-            if (opts.TryGetValue("attach-name", out var aname)) { cfg.UiAttachProcessName = aname; cfg.UiScenario = "attach"; }
-            if (opts.TryGetValue("max-p95-ping-ms", out var mp95) && double.TryParse(mp95, NumberStyles.Float, CultureInfo.InvariantCulture, out double mp95v)) cfg.UiMaxP95PingMs = mp95v;
-            if (opts.TryGetValue("max-single-ping-ms", out var msng) && double.TryParse(msng, NumberStyles.Float, CultureInfo.InvariantCulture, out double msngv)) cfg.UiMaxSinglePingMs = msngv;
 
             if (string.IsNullOrWhiteSpace(cfg.RunLabel) && !string.IsNullOrWhiteSpace(cfg.ProjectPath))
                 cfg.RunLabel = Path.GetFileNameWithoutExtension(cfg.ProjectPath);
@@ -345,7 +334,6 @@ namespace VdeStress.Cli
 
             if (File.Exists(VerifyFiles.Run(runDir))) return VerifyRunner.Reanalyze(runDir);
             if (File.Exists(DisplayAbFiles.Data(runDir))) return DisplayAbRunner.Reanalyze(runDir);
-            if (File.Exists(UiTestFiles.Run(runDir))) return UiTestRunner.Reanalyze(runDir);
             if (File.Exists(EditorSweepFiles.Run(runDir))) return EditorSweepRunner.Reanalyze(runDir);
 
             double? tol = opts.TryGetValue("tolerance", out var ts) && double.TryParse(ts, NumberStyles.Float, CultureInfo.InvariantCulture, out double tv) ? tv : (double?)null;
@@ -597,19 +585,6 @@ namespace VdeStress.Cli
             return DisplayAbRunner.ApproveBaseline(runDir);
         }
 
-        private static int CmdUiTest(Dictionary<string, string> opts)
-        {
-            var cfg = LoadOrBuildConfig(opts, "ui-test");
-            if (!opts.ContainsKey("duration") && !opts.ContainsKey("config"))
-            {
-                cfg.DurationSeconds = 60;
-                cfg.WarmupSeconds = 10;
-                cfg.TroughWindowSeconds = 10;
-            }
-            var (rc, _, _) = UiTestRunner.Execute(cfg, quiet: false);
-            return rc;
-        }
-
         private static int CmdEditorSweep(Dictionary<string, string> opts)
         {
             var spec = new EditorSweepSpec();
@@ -656,9 +631,6 @@ namespace VdeStress.Cli
   vde-stress display-ab  --project <tolb> [--duration 300] [--warmup 30] [--baseline-image <png>] [--out <dir>]
                          M7 显示对照：同工程对比关闭显示与开启 InsRecordDisplayControl 渲染的内存/GDI/USER/耗时/画面差异
   vde-stress approve-display --run-dir <dir>   把渲染快照确认为 M7-F 图形叠加基准图
-  vde-stress ui-test     --scenario smoke|live-run|editor-cycle|interrupt|attach|custom [--project <tolb>] [--cycles 20]
-                         [--duration 300] [--pid <pid> | --attach-name InsWorks.VDE] [--scenario-file <json>] [--target vde|mock]
-                         M8 桌面 UI 测试（FlaUI.UIA3 + WM_NULL 响应探针 + ClrMD 编辑窗泄漏检查）
   vde-stress editor-sweep --scope project|all-tools|examples|folder [--project <tolb> | --dir <dir>] [--repeat 1]
                          [--runs-per-tool 3] [--filter <sub_str>] [--limit <N>] [--no-children] [--target vde|mock]
                          进程内编辑器深度巡检（直调 InsToolEditorAssistant 切遍参数页与 Record 视图 + GDI/ClrMD 窗口泄漏检测）

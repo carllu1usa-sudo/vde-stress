@@ -271,71 +271,10 @@ namespace VdeStress.Cli
                 return (ok, $"干净={rcClean}(FPS={sumClean?.EffectiveFps:F1}); 故障={rcFault}(GDI净差={sumFault?.ExtraGdiDelta:+0;-0;0}, 像素超差检出={diffCaught})", Path.Combine(dirFault, "analysis", "report.html"));
             }));
 
-            // Case 10: M8 Desktop UI Automation (FlaUI.UIA3 Smoke + Editor Cycle Leak + WM_NULL UI Hang Detection)
-            if (Wanted("10")) results.Add(RunCase("10. M8 桌面 UI (FlaUI.UIA3) -> 主流程 + 编辑窗泄漏(ClrMD/GDI) + UI假死探针", () =>
+            // Case 10: In-Process Editor Sweep (project + children clean pass; all-tools fault injection catching tool error + GDI leak + ClrMD surviving Window objects)
+            if (Wanted("10")) results.Add(RunCase("10. 进程内编辑器深度巡检 (editor-sweep) -> 切Tab/切Record + 异常/窗口残留(ClrMD)/GDI 检出", () =>
             {
-                string m8Root = Path.Combine(outRoot, "case10_ui_test");
-                Directory.CreateDirectory(m8Root);
-
-                // 10a: Clean smoke workflow
-                var smokeCfg = new StressConfig
-                {
-                    TargetKind = "mock",
-                    Mode = "ui-test",
-                    UiScenario = "smoke",
-                    RunLabel = "m8_smoke",
-                    OutputRoot = m8Root,
-                    SampleIntervalMs = 250
-                };
-                var (rcSmoke, dirSmoke, sumSmoke) = UiTestRunner.Execute(smokeCfg, quiet: true);
-
-                // 10b: Editor-cycle with intentional window + GDI leak
-                var leakCfg = new StressConfig
-                {
-                    TargetKind = "mock",
-                    Mode = "ui-test",
-                    UiScenario = "editor-cycle",
-                    UiCycles = 6,
-                    RunLabel = "m8_editor_leak",
-                    OutputRoot = m8Root,
-                    SampleIntervalMs = 250,
-                    UiAllowedMiBPerCycle = 0.5,
-                    UiAllowedGdiPerCycle = 1.0,
-                    Mock = new MockScenarioOptions { MockUiLeakWindow = true, MockUiLeakGdiPerCycle = 6 }
-                };
-                var (rcLeak, dirLeak, sumLeak) = UiTestRunner.Execute(leakCfg, quiet: true);
-
-                // 10c: Live-run with intentional 2400 ms UI thread hang -> WM_NULL probe catches Hang!
-                var hangCfg = new StressConfig
-                {
-                    TargetKind = "mock",
-                    Mode = "ui-test",
-                    UiScenario = "live-run",
-                    DurationSeconds = 5,
-                    RunLabel = "m8_hang",
-                    OutputRoot = m8Root,
-                    SampleIntervalMs = 250,
-                    UiMaxP95PingMs = 200,
-                    UiMaxSinglePingMs = 1500,
-                    Mock = new MockScenarioOptions { MockUiHangMs = 2200 }
-                };
-                var (rcHang, dirHang, sumHang) = UiTestRunner.Execute(hangCfg, quiet: true);
-
-                bool smokeOk = rcSmoke == ExitCodes.Pass && sumSmoke != null && sumSmoke.RequiredStepsFailed == 0 && sumSmoke.HangCount == 0;
-                bool leakCaught = rcLeak == ExitCodes.Fail && sumLeak != null
-                    && sumLeak.Verdicts.Any(v => v.Dimension == "编辑窗泄漏" && v.Status == VerdictStatus.Red)
-                    && (sumLeak.SurvivingWindowObjectsDelta >= 3 || sumLeak.GdiDelta >= 18);
-                bool hangCaught = rcHang == ExitCodes.Fail && sumHang != null
-                    && sumHang.Verdicts.Any(v => v.Dimension == "UI 线程响应" && v.Status == VerdictStatus.Red)
-                    && (sumHang.HangCount >= 1 || sumHang.PingMaxMs >= 1500);
-                bool ok = smokeOk && leakCaught && hangCaught;
-                return (ok, $"冒烟={rcSmoke}(P95={sumSmoke?.PingP95Ms:F1}ms); 编辑窗泄漏={rcLeak}(WinObj+{sumLeak?.SurvivingWindowObjectsDelta}, GDI+{sumLeak?.GdiDelta}); 假死={rcHang}(MaxPing={sumHang?.PingMaxMs:F0}ms, Hangs={sumHang?.HangCount})", Path.Combine(dirLeak, "analysis", "report.html"));
-            }));
-
-            // Case 11: In-Process Editor Sweep (project + children clean pass; all-tools fault injection catching tool error + GDI leak + ClrMD surviving Window objects)
-            if (Wanted("11")) results.Add(RunCase("11. 进程内编辑器深度巡检 (editor-sweep) -> 切Tab/切Record + 异常/窗口残留(ClrMD)/GDI 检出", () =>
-            {
-                string swRoot = Path.Combine(outRoot, "case11_editor_sweep");
+                string swRoot = Path.Combine(outRoot, "case10_editor_sweep");
                 Directory.CreateDirectory(swRoot);
 
                 // 11a: Clean project + children sweep

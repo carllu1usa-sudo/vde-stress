@@ -10,6 +10,27 @@ namespace VdeStress.Common
     // with vde-stress's unattended watchdog, resource sampling, and ClrMD attribution.
     // =========================================================================
 
+    public class UiPingSample
+    {
+        public int Sample { get; set; }
+        public string TsUtc { get; set; } = "";
+        public double ElapsedSeconds { get; set; }
+        public double PingMs { get; set; }
+        public bool TimedOut { get; set; }
+        public bool Stutter { get; set; }
+        public bool Hung { get; set; }
+        public string WindowTitle { get; set; } = "";
+        public bool Alive { get; set; }
+    }
+
+    public class UiWindowObjectDiff
+    {
+        public string TypeName { get; set; } = "";
+        public long BaselineCount { get; set; }
+        public long EndCount { get; set; }
+        public long DeltaCount { get; set; }
+    }
+
     public class EditorSweepSpec
     {
         public string SchemaVersion { get; set; } = "1.0";

@@ -81,12 +81,6 @@
                                 <TextBlock Style="{StaticResource Muted}" Margin="0,2,0,0" Text="显示对照。同工程对比关闭显示与开启 InsRecordDisplayControl 渲染的差值，并核对叠加图形。" />
                             </StackPanel>
                         </RadioButton>
-                        <RadioButton x:Name="OptUiTest" GroupName="Mode" Tag="ui-test" Style="{StaticResource OptionStyle}" BorderThickness="0,1,0,0" Checked="Mode_Checked">
-                            <StackPanel>
-                                <TextBlock Text="真实桌面主程序和编辑窗会不会假死或泄漏（M8）" FontWeight="SemiBold" />
-                                <TextBlock Style="{StaticResource Muted}" Margin="0,2,0,0" Text="桌面 UI（FlaUI.UIA3）。驱动 InsWorks.VDE.exe 或附加运行中进程，监测主流程、UI 响应与编辑窗开关泄漏。" />
-                            </StackPanel>
-                        </RadioButton>
                         <RadioButton x:Name="OptEditorSweep" GroupName="Mode" Tag="editor-sweep" Style="{StaticResource OptionStyle}" BorderThickness="0,1,0,0" Checked="Mode_Checked">
                             <StackPanel>
                                 <TextBlock Text="逐个打开工具编辑窗，切遍参数页与显示视图（全量巡检）" FontWeight="SemiBold" />
@@ -95,23 +89,6 @@
                         </RadioButton>
                     </StackPanel>
                 </Border>
-
-                <StackPanel x:Name="PanelUiScenario" Margin="0,18,0,0" Visibility="Collapsed">
-                    <TextBlock Style="{StaticResource Heading}" Text="桌面 UI 场景" />
-                    <StackPanel Orientation="Horizontal">
-                        <ComboBox x:Name="CmbUiScenario" Width="220" SelectionChanged="CmbUiScenario_SelectionChanged">
-                            <ComboBoxItem Tag="smoke" Content="主流程冒烟（M8-F）" />
-                            <ComboBoxItem Tag="editor-cycle" Content="反复开关编辑窗（M8-R）" />
-                            <ComboBoxItem Tag="live-run" Content="主界面连续运行（M8-S/P）" />
-                            <ComboBoxItem Tag="interrupt" Content="运行中打断与重启（M8-E）" />
-                            <ComboBoxItem Tag="attach" Content="附加已运行的 VDE 进程" />
-                        </ComboBox>
-                        <StackPanel x:Name="PanelUiCycles" Orientation="Horizontal" Margin="18,0,0,0" Visibility="Collapsed">
-                            <TextBlock Text="开关次数" VerticalAlignment="Center" Margin="0,0,8,0" />
-                            <ui:NumberBox x:Name="NumUiCycles" Width="116" Minimum="1" Maximum="500" SmallChange="5" MaxDecimalPlaces="0" ClearButtonEnabled="False" ValueChanged="NumUiCycles_ValueChanged" />
-                        </StackPanel>
-                    </StackPanel>
-                </StackPanel>
 
                 <StackPanel x:Name="PanelSweepOptions" Margin="0,18,0,0" Visibility="Collapsed">
                     <TextBlock Style="{StaticResource Heading}" Text="巡检范围与轮数" />

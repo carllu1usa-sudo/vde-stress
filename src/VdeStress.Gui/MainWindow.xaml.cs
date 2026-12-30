@@ -43,8 +43,6 @@ namespace VdeStress.Gui
 
             TxtProject.Text = _cfg.ProjectPath;
             ModeOption(_cfg.Mode).IsChecked = true;
-            SelectUiScenario(_cfg.UiScenario);
-            NumUiCycles.Value = Math.Max(1, _cfg.UiCycles);
             SelectSweepScope(_cfg.SweepScope);
             NumSweepRepeat.Value = Math.Max(1, _cfg.SweepRepeat);
             LoadPlan();
@@ -107,41 +105,8 @@ namespace VdeStress.Gui
             : mode == "bisect" ? OptBisect
             : mode == "reload-cycle" ? OptReload
             : mode == "display-ab" ? OptDisplayAb
-            : mode == "ui-test" ? OptUiTest
             : mode == "editor-sweep" ? OptEditorSweep
             : OptRun;
-
-        private void SelectUiScenario(string scenario)
-        {
-            string want = string.IsNullOrWhiteSpace(scenario) ? "smoke" : scenario;
-            for (int i = 0; i < CmbUiScenario.Items.Count; i++)
-            {
-                if (CmbUiScenario.Items[i] is ComboBoxItem ci && string.Equals(ci.Tag as string, want, StringComparison.OrdinalIgnoreCase))
-                {
-                    CmbUiScenario.SelectedIndex = i;
-                    return;
-                }
-            }
-            if (CmbUiScenario.Items.Count > 0) CmbUiScenario.SelectedIndex = 0;
-        }
-
-        private void CmbUiScenario_SelectionChanged(object sender, SelectionChangedEventArgs e)
-        {
-            if (_loading) return;
-            if (CmbUiScenario.SelectedItem is ComboBoxItem ci && ci.Tag is string tag)
-            {
-                _cfg.UiScenario = tag;
-                SaveSettings();
-                RefreshSetup();
-            }
-        }
-
-        private void NumUiCycles_ValueChanged(object sender, NumberBoxValueChangedEventArgs e)
-        {
-            if (_loading || NumUiCycles.Value == null) return;
-            _cfg.UiCycles = Math.Max(1, (int)NumUiCycles.Value.Value);
-            SaveSettings();
-        }
 
         private void SelectSweepScope(string scope)
         {
@@ -201,7 +166,6 @@ namespace VdeStress.Gui
         private bool ProjectReady =>
             _cfg.UseMock || _preview
             || SweepNoProjectNeeded
-            || (_cfg.Mode == "ui-test" && string.Equals(_cfg.UiScenario, "attach", StringComparison.OrdinalIgnoreCase))
             || (_cfg.Mode == "editor-sweep" && string.Equals(_cfg.SweepScope, "folder", StringComparison.OrdinalIgnoreCase) && (Directory.Exists(_cfg.ProjectPath) || File.Exists(_cfg.ProjectPath)))
             || (File.Exists(_cfg.ProjectPath) && _cfg.ProjectPath.EndsWith(".tolb", StringComparison.OrdinalIgnoreCase));
 
@@ -210,16 +174,12 @@ namespace VdeStress.Gui
             string mode = _cfg.Mode;
             var len = Length;
 
-            bool isUiAttach = mode == "ui-test" && string.Equals(_cfg.UiScenario, "attach", StringComparison.OrdinalIgnoreCase);
-            bool noProj = isUiAttach || SweepNoProjectNeeded;
-            PanelUiScenario.Visibility = Show(mode == "ui-test");
-            PanelUiCycles.Visibility = Show(mode == "ui-test" && string.Equals(_cfg.UiScenario, "editor-cycle", StringComparison.OrdinalIgnoreCase));
+            bool noProj = SweepNoProjectNeeded;
             PanelSweepOptions.Visibility = Show(mode == "editor-sweep");
 
             TxtProject.IsEnabled = !_cfg.UseMock && !noProj;
             BtnPreflight.IsEnabled = ProjectReady && !_preflightRunning && !noProj;
-            if (isUiAttach) Hint("将自动附加到本机正在运行的 InsWorks.VDE.exe 进程进行监测，不修改工程也不操作界面。");
-            else if (SweepNoProjectNeeded)
+            if (SweepNoProjectNeeded)
                 Hint(string.Equals(_cfg.SweepScope, "all-tools", StringComparison.OrdinalIgnoreCase)
                     ? "无需选择工程：将自动遍历 VDE 工具库全部 2D/3D/AI 工具，逐个弹窗运行并切遍参数页。"
                     : "无需选择工程：将自动发现并复制 VDE 安装目录下全部官方示例 .tolb 进行巡检。");
@@ -394,7 +354,7 @@ namespace VdeStress.Gui
             Row("使用内置模拟工程", "不需要 VDE，用来熟悉流程。", Toggle(() => _cfg.UseMock, v => _cfg.UseMock = v));
             var self = new Wpf.Ui.Controls.Button { Content = "运行自检" };
             self.Click += (s, e) => StartRun("verify-mock");
-            Row("检查本工具是否可靠", "用 11 个已知答案的模拟工程（含 M7 显示对照、M8 FlaUI 桌面测试与进程内编辑器巡检）验证测量和判定。", self);
+            Row("检查本工具是否可靠", "用 10 个已知答案的模拟工程（含 M7 显示对照与进程内编辑器巡检）验证测量和判定。", self);
         }
 
         private void Section(string title)

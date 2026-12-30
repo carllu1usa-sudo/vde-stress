@@ -11,7 +11,6 @@
     <ProjectReference Include="..\VdeStress.Common\VdeStress.Common.csproj" />
     <ProjectReference Include="..\VdeStress.Attribution\VdeStress.Attribution.csproj" />
     <ProjectReference Include="..\VdeStress.Analyzer\VdeStress.Analyzer.csproj" />
-    <ProjectReference Include="..\VdeStress.UiAutomation\VdeStress.UiAutomation.csproj" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
   </ItemGroup>
 </Project>
