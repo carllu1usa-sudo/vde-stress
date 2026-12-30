@@ -244,8 +244,8 @@ namespace VdeStress.Cli
                 Directory.CreateDirectory(m7Root);
 
                 // 9a: Clean A/B run -> approve first snapshot as baseline
-                var cleanCfg = BaseMockConfig(m7Root, "m7_clean", "display-ab", maxIter: 20, warmupIter: 4);
-                cleanCfg.Mock.BaseWorkMs = 10;
+                var cleanCfg = BaseMockConfig(m7Root, "m7_clean", "display-ab", maxIter: 24, warmupIter: 4);
+                cleanCfg.Mock.BaseWorkMs = 50; // ~1.2s steady run -> >=5 external sampler ticks
                 cleanCfg.DisplayMaxGdiDelta = 40;
                 var (rcClean, dirClean, sumClean) = DisplayAbRunner.Execute(cleanCfg, quiet: true);
                 string basePng = Path.Combine(m7Root, "approved_baseline.png");
@@ -253,9 +253,9 @@ namespace VdeStress.Cli
                 var snapFile = Directory.GetFiles(firstSnap, "snapshot-first.png", SearchOption.AllDirectories).FirstOrDefault();
                 if (!string.IsNullOrEmpty(snapFile)) File.Copy(snapFile, basePng, overwrite: true);
 
-                // 9b: Re-run with baseline + injected GDI leak (5 GDI brushes/frame -> ~100 GDI) + 12px overlay shift!
-                var faultCfg = BaseMockConfig(m7Root, "m7_fault", "display-ab", maxIter: 20, warmupIter: 4);
-                faultCfg.Mock.BaseWorkMs = 10;
+                // 9b: Re-run with baseline + injected GDI leak (5 GDI brushes/frame -> ~125 GDI) + 12px overlay shift!
+                var faultCfg = BaseMockConfig(m7Root, "m7_fault", "display-ab", maxIter: 24, warmupIter: 4);
+                faultCfg.Mock.BaseWorkMs = 50;
                 faultCfg.Mock.MockGdiLeakPerRender = 5;
                 faultCfg.Mock.MockOverlayShiftPx = 12;
                 faultCfg.DisplayBaselineImagePath = basePng;

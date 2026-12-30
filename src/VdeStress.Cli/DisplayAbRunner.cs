@@ -201,35 +201,37 @@ namespace VdeStress.Cli
         {
             gdiStart = gdiEnd = userStart = userEnd = hndStart = hndEnd = 0;
             gpuStart = gpuEnd = null;
+
+            List<ResourceSample> running = null;
             if (samples != null && samples.Count > 0)
             {
-                var running = samples.Where(s => s.Alive && (s.Iteration >= 1 || s.State.Equals("Running", StringComparison.OrdinalIgnoreCase))).ToList();
-                if (running.Count < 2) running = samples.Where(s => s.Alive).ToList();
-                if (running.Count >= 2)
+                running = samples.Where(s => s.Alive && (s.Iteration >= 1 || s.State.Equals("Running", StringComparison.OrdinalIgnoreCase))).ToList();
+                var gpus = running.Where(x => x.GpuDedicatedMb.HasValue).Select(x => x.GpuDedicatedMb.Value).ToList();
+                if (gpus.Count >= 2)
                 {
-                    // Never allow start and end slices to overlap on short runs
-                    int sliceLen = Math.Max(1, Math.Min(3, running.Count / 2));
-                    var firstSlice = running.Take(sliceLen).ToList();
-                    var lastSlice = running.Skip(running.Count - sliceLen).ToList();
-
-                    gdiStart = (int)Math.Round(firstSlice.Average(x => x.GdiObjects));
-                    gdiEnd = (int)Math.Round(lastSlice.Average(x => x.GdiObjects));
-                    userStart = (int)Math.Round(firstSlice.Average(x => x.UserObjects));
-                    userEnd = (int)Math.Round(lastSlice.Average(x => x.UserObjects));
-                    hndStart = (int)Math.Round(firstSlice.Average(x => x.HandleCount));
-                    hndEnd = (int)Math.Round(lastSlice.Average(x => x.HandleCount));
-
-                    var gpus = running.Where(x => x.GpuDedicatedMb.HasValue).Select(x => x.GpuDedicatedMb.Value).ToList();
-                    if (gpus.Count >= 2)
-                    {
-                        gpuStart = gpus[0];
-                        gpuEnd = gpus[gpus.Count - 1];
-                    }
-                    return;
+                    gpuStart = gpus[0];
+                    gpuEnd = gpus[gpus.Count - 1];
                 }
             }
 
-            // Fallback to host checkpoints if sampler had < 2 samples (ultra-short run)
+            // On long runs (>= 6 active external samples), use external sampler start/end slices.
+            if (running != null && running.Count >= 6)
+            {
+                int sliceLen = Math.Max(1, Math.Min(3, running.Count / 2));
+                var firstSlice = running.Take(sliceLen).ToList();
+                var lastSlice = running.Skip(running.Count - sliceLen).ToList();
+
+                gdiStart = (int)Math.Round(firstSlice.Average(x => x.GdiObjects));
+                gdiEnd = (int)Math.Round(lastSlice.Average(x => x.GdiObjects));
+                userStart = (int)Math.Round(firstSlice.Average(x => x.UserObjects));
+                userEnd = (int)Math.Round(lastSlice.Average(x => x.UserObjects));
+                hndStart = (int)Math.Round(firstSlice.Average(x => x.HandleCount));
+                hndEnd = (int)Math.Round(lastSlice.Average(x => x.HandleCount));
+                return;
+            }
+
+            // On short runs (< 6 external samples), external ticks can fall mid-loop and miss early/late iterations;
+            // use exact Host PostLoad -> Stage0_FormalEnd checkpoints which strictly bracket iteration 1..N.
             var cpStart = layers?.Checkpoints?.FirstOrDefault(c => c.Stage == "PostLoad") ?? layers?.Checkpoints?.FirstOrDefault(c => c.Stage == "WarmupEnd");
             var cpEnd = layers?.Checkpoints?.FirstOrDefault(c => c.Stage == "Stage0_FormalEnd") ?? layers?.Checkpoints?.FirstOrDefault(c => c.Stage == "Stage1_PostGc");
             if (cpStart != null && cpEnd != null)
@@ -237,6 +239,14 @@ namespace VdeStress.Cli
                 gdiStart = cpStart.GdiObjects; gdiEnd = cpEnd.GdiObjects;
                 userStart = cpStart.UserObjects; userEnd = cpEnd.UserObjects;
                 hndStart = cpStart.HandleCount; hndEnd = cpEnd.HandleCount;
+                return;
+            }
+
+            if (running != null && running.Count >= 2)
+            {
+                gdiStart = running[0].GdiObjects; gdiEnd = running[running.Count - 1].GdiObjects;
+                userStart = running[0].UserObjects; userEnd = running[running.Count - 1].UserObjects;
+                hndStart = running[0].HandleCount; hndEnd = running[running.Count - 1].HandleCount;
             }
         }
     }
