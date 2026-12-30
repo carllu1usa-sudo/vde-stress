@@ -107,6 +107,8 @@ namespace VdeStress.Cli
                         return CmdApproveDisplay(opts);
                     case "ui-test":
                         return CmdUiTest(opts);
+                    case "editor-sweep":
+                        return CmdEditorSweep(opts);
                     case "verify-mock":
                         return CmdVerifyMock(opts);
                     default:
@@ -344,6 +346,7 @@ namespace VdeStress.Cli
             if (File.Exists(VerifyFiles.Run(runDir))) return VerifyRunner.Reanalyze(runDir);
             if (File.Exists(DisplayAbFiles.Data(runDir))) return DisplayAbRunner.Reanalyze(runDir);
             if (File.Exists(UiTestFiles.Run(runDir))) return UiTestRunner.Reanalyze(runDir);
+            if (File.Exists(EditorSweepFiles.Run(runDir))) return EditorSweepRunner.Reanalyze(runDir);
 
             double? tol = opts.TryGetValue("tolerance", out var ts) && double.TryParse(ts, NumberStyles.Float, CultureInfo.InvariantCulture, out double tv) ? tv : (double?)null;
             double? slow = opts.TryGetValue("slow-ms", out var ss) && double.TryParse(ss, NumberStyles.Float, CultureInfo.InvariantCulture, out double sv) ? sv : (double?)null;
@@ -607,6 +610,36 @@ namespace VdeStress.Cli
             return rc;
         }
 
+        private static int CmdEditorSweep(Dictionary<string, string> opts)
+        {
+            var spec = new EditorSweepSpec();
+            if (opts.TryGetValue("scope", out var sc)) spec.Scope = sc;
+            if (opts.TryGetValue("target", out var tgt)) spec.TargetKind = tgt;
+            if (opts.TryGetValue("vde-root", out var vr)) spec.VdeRoot = vr;
+            if (opts.TryGetValue("project", out var prj)) spec.ProjectPath = prj;
+            if (opts.TryGetValue("dir", out var dir)) { spec.ProjectPath = dir; if (!opts.ContainsKey("scope")) spec.Scope = "folder"; }
+            if (opts.TryGetValue("filter", out var flt)) spec.Filter = flt;
+            if (opts.TryGetValue("limit", out var lim) && int.TryParse(lim, out int limv) && limv > 0) spec.Limit = limv;
+            if (opts.TryGetValue("runs-per-tool", out var rpt) && int.TryParse(rpt, out int rptv) && rptv > 0) spec.RunsPerWindow = rptv;
+            if (opts.TryGetValue("repeat", out var rep) && int.TryParse(rep, out int repv) && repv > 0) spec.Repeat = repv;
+            if (opts.TryGetValue("idle-delay-ms", out var idl) && int.TryParse(idl, out int idlv) && idlv >= 0) spec.IdleDelayMs = idlv;
+            if (opts.TryGetValue("tab-delay-ms", out var tdl) && int.TryParse(tdl, out int tdlv) && tdlv >= 0) spec.TabDelayMs = tdlv;
+            if (opts.TryGetValue("record-delay-ms", out var rdl) && int.TryParse(rdl, out int rdlv) && rdlv >= 0) spec.RecordDelayMs = rdlv;
+            if (opts.ContainsKey("no-children")) spec.TraverseChildren = false;
+            if (opts.ContainsKey("gc-between")) spec.ForceGcBetweenItems = true;
+            if (opts.TryGetValue("item-timeout", out var itm) && int.TryParse(itm, out int itmv) && itmv > 0) spec.ItemTimeoutSeconds = itmv;
+            if (opts.TryGetValue("total-timeout", out var ttm) && int.TryParse(ttm, out int ttmv) && ttmv > 0) spec.TotalTimeoutSeconds = ttmv;
+            if (opts.TryGetValue("sample-ms", out var sms) && int.TryParse(sms, out int smsv) && smsv >= 200) spec.SampleIntervalMs = smsv;
+            if (opts.TryGetValue("max-gdi-delta", out var mgd) && int.TryParse(mgd, out int mgdv)) spec.MaxAllowedGdiDelta = mgdv;
+            if (opts.TryGetValue("max-user-delta", out var mud) && int.TryParse(mud, out int mudv)) spec.MaxAllowedUserDelta = mudv;
+            if (opts.TryGetValue("max-window-delta", out var mwd) && int.TryParse(mwd, out int mwdv)) spec.MaxAllowedWindowObjectsDelta = mwdv;
+
+            string outDir = opts.TryGetValue("out", out var o) ? o : Path.Combine(Directory.GetCurrentDirectory(), "runs");
+            string label = opts.TryGetValue("label", out var lbl) ? lbl : "";
+            var (rc, _, _) = EditorSweepRunner.Execute(spec, outDir, label, quiet: false);
+            return rc;
+        }
+
         private static int CmdVerifyMock(Dictionary<string, string> opts)
         {
             string outDir = opts.TryGetValue("out", out string o) ? o : Path.Combine(Directory.GetCurrentDirectory(), "mock-verification-runs");
@@ -626,6 +659,9 @@ namespace VdeStress.Cli
   vde-stress ui-test     --scenario smoke|live-run|editor-cycle|interrupt|attach|custom [--project <tolb>] [--cycles 20]
                          [--duration 300] [--pid <pid> | --attach-name InsWorks.VDE] [--scenario-file <json>] [--target vde|mock]
                          M8 桌面 UI 测试（FlaUI.UIA3 + WM_NULL 响应探针 + ClrMD 编辑窗泄漏检查）
+  vde-stress editor-sweep --scope project|all-tools|examples|folder [--project <tolb> | --dir <dir>] [--repeat 1]
+                         [--runs-per-tool 3] [--filter <sub_str>] [--limit <N>] [--no-children] [--target vde|mock]
+                         进程内编辑器深度巡检（直调 InsToolEditorAssistant 切遍参数页与 Record 视图 + GDI/ClrMD 窗口泄漏检测）
   vde-stress diagnose    --project <tolb> [--duration 2400] [--warmup 300] [--from-run <dir>] [--symbol-path <pdb>]
   vde-stress bisect      --project <tolb> [--strategy auto|timeline|bisect] [--step-seconds 300] [--from-run <dir>]
   vde-stress reload-cycle --project <tolb> [--duration 1800] [--cycles <次数>] [--runs-per-cycle 3]

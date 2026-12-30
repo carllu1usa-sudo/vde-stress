@@ -83,6 +83,7 @@ namespace VdeStress.Gui
 
             string mode = RunModes.Name(s.Mode);
             string facts = s.Mode == "verify" ? $"{it.When:yyyy-MM-dd HH:mm}　{mode}　共运行 {s.TotalRuns:N0} 次"
+                : s.Mode == "editor-sweep" ? $"{it.When:yyyy-MM-dd HH:mm}　{mode}　通过 {s.ValidRuns:N0}/{s.TotalRuns:N0} 项　{RunPlanAdvisor.Format((long)s.ActualDurationSeconds)}　内存 {Num(s.SteadyP50PrivateMiB, 0)} MiB"
                 : s.Mode == "ui-test" ? $"{it.When:yyyy-MM-dd HH:mm}　{mode}　{RunPlanAdvisor.Format((long)s.ActualDurationSeconds)}　响应 P95 {Num(s.LatencyP95Ms, 1)} ms　内存 {Num(s.SteadyP50PrivateMiB, 0)} MiB"
                 : s.Mode == "display-ab" ? $"{it.When:yyyy-MM-dd HH:mm}　{mode}　{RunPlanAdvisor.Format((long)s.ActualDurationSeconds)}　渲染 P50 {Num(s.LatencyP50Ms, 1)} ms"
                 : $"{it.When:yyyy-MM-dd HH:mm}　{mode}　{RunPlanAdvisor.Format((long)s.ActualDurationSeconds)}，{s.TotalRuns:N0} 轮　内存 {Num(s.SteadyP50PrivateMiB, 0)} MiB"

@@ -32,7 +32,7 @@ dotnet build (Join-Path $root "VdeStress.sln") -c Release
 if ($LASTEXITCODE -ne 0) { throw "dotnet build 失败 (ExitCode=$LASTEXITCODE)" }
 
 Write-Host "=== [3/3] 汇总发布目录 dist/ ==="
-$projects = @("VdeStress.Cli", "VdeStress.Gui", "VdeStress.Host", "VdeStress.Sampler", "VdeStress.MockUi")
+$projects = @("VdeStress.Cli", "VdeStress.Gui", "VdeStress.Host", "VdeStress.Sampler", "VdeStress.MockUi", "VdeStress.EditorHost")
 foreach ($p in $projects) {
     $binDir = Join-Path $root "src\$p\bin\Release\net48"
     Copy-Item -Path (Join-Path $binDir "*") -Destination $dist -Recurse -Force

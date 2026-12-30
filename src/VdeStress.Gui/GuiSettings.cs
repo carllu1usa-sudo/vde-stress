@@ -39,8 +39,11 @@ namespace VdeStress.Gui
         public RunLength Reload { get; set; } = new RunLength(1800, 0, 30);
         public RunLength DisplayAb { get; set; } = new RunLength(300, 30, 30);
         public RunLength UiTest { get; set; } = new RunLength(300, 30, 30);
+        public RunLength EditorSweep { get; set; } = new RunLength(600, 0, 30);
         public string UiScenario { get; set; } = "smoke";
         public int UiCycles { get; set; } = 20;
+        public string SweepScope { get; set; } = "project";
+        public int SweepRepeat { get; set; } = 1;
         public string QueueStart { get; set; } = "";
         public bool UseMock { get; set; }
         public bool DarkTheme { get; set; }
@@ -51,6 +54,7 @@ namespace VdeStress.Gui
             : mode == "reload-cycle" ? Reload
             : mode == "display-ab" ? DisplayAb
             : mode == "ui-test" ? UiTest
+            : mode == "editor-sweep" ? EditorSweep
             : Run;
 
         public static string DataDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VdeStress");

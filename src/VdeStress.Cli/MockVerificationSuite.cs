@@ -332,6 +332,64 @@ namespace VdeStress.Cli
                 return (ok, $"冒烟={rcSmoke}(P95={sumSmoke?.PingP95Ms:F1}ms); 编辑窗泄漏={rcLeak}(WinObj+{sumLeak?.SurvivingWindowObjectsDelta}, GDI+{sumLeak?.GdiDelta}); 假死={rcHang}(MaxPing={sumHang?.PingMaxMs:F0}ms, Hangs={sumHang?.HangCount})", Path.Combine(dirLeak, "analysis", "report.html"));
             }));
 
+            // Case 11: In-Process Editor Sweep (project + children clean pass; all-tools fault injection catching tool error + GDI leak + ClrMD surviving Window objects)
+            if (Wanted("11")) results.Add(RunCase("11. 进程内编辑器深度巡检 (editor-sweep) -> 切Tab/切Record + 异常/窗口残留(ClrMD)/GDI 检出", () =>
+            {
+                string swRoot = Path.Combine(outRoot, "case11_editor_sweep");
+                Directory.CreateDirectory(swRoot);
+
+                // 11a: Clean project + children sweep
+                var cleanSpec = new EditorSweepSpec
+                {
+                    Name = "sweep_clean",
+                    Scope = "project",
+                    TargetKind = "mock",
+                    RunsPerWindow = 2,
+                    Repeat = 1,
+                    TraverseChildren = true,
+                    IdleDelayMs = 20,
+                    TabDelayMs = 20,
+                    RecordDelayMs = 20,
+                    SampleIntervalMs = 250,
+                    MaxAllowedGdiDelta = 40,
+                    MaxAllowedWindowObjectsDelta = 3
+                };
+                var (rcClean, dirClean, sumClean) = EditorSweepRunner.Execute(cleanSpec, swRoot, "sweep_clean", quiet: true);
+
+                // 11b: Fault-injected all-tools sweep (1 tool error + surviving MockToolEditorWindow + 15 GDI handles leaked per tool)
+                var faultSpec = new EditorSweepSpec
+                {
+                    Name = "sweep_fault",
+                    Scope = "all-tools",
+                    TargetKind = "mock",
+                    RunsPerWindow = 1,
+                    Repeat = 1,
+                    IdleDelayMs = 20,
+                    TabDelayMs = 20,
+                    RecordDelayMs = 20,
+                    SampleIntervalMs = 250,
+                    MaxAllowedGdiDelta = 30,
+                    MaxAllowedWindowObjectsDelta = 2,
+                    MockFailToolName = "InsBlobTool",
+                    MockLeakEditorWindow = true,
+                    MockLeakGdiPerTool = 15
+                };
+                var (rcFault, dirFault, sumFault) = EditorSweepRunner.Execute(faultSpec, swRoot, "sweep_fault", quiet: true);
+
+                bool cleanOk = rcClean == ExitCodes.Pass && sumClean != null
+                    && sumClean.ItemsTotal == 5 && sumClean.ItemsPassed == 5
+                    && sumClean.TotalParamTabsVisited >= 14 && sumClean.TotalRecordsVisited >= 11;
+                bool failCaught = sumFault != null && sumFault.ItemsFailed == 1
+                    && sumFault.Verdicts.Any(v => v.Dimension == "编辑器巡检通过率" && v.Status == VerdictStatus.Red);
+                bool gdiCaught = sumFault != null && sumFault.GdiDelta >= 45
+                    && sumFault.Verdicts.Any(v => v.Dimension == "编辑器内存与句柄泄漏" && v.Status == VerdictStatus.Red);
+                bool winLeakCaught = sumFault != null && sumFault.SurvivingWindowObjectsDelta >= 4
+                    && sumFault.Verdicts.Any(v => v.Dimension == "托管窗口对象残留" && v.Status == VerdictStatus.Red);
+
+                bool ok = cleanOk && rcFault == ExitCodes.Fail && failCaught && gdiCaught && winLeakCaught;
+                return (ok, $"干净={rcClean}({sumClean?.ItemsPassed}/{sumClean?.ItemsTotal}, Tabs={sumClean?.TotalParamTabsVisited}, Recs={sumClean?.TotalRecordsVisited}); 故障={rcFault}(Failed={sumFault?.ItemsFailed}, GDI+{sumFault?.GdiDelta}, WinObj+{sumFault?.SurvivingWindowObjectsDelta})", Path.Combine(dirFault, "analysis", "report.html"));
+            }));
+
             Console.WriteLine();
             Console.WriteLine("----------------------------- 验收汇总 -----------------------------");
             int passed = 0;

@@ -87,6 +87,12 @@
                                 <TextBlock Style="{StaticResource Muted}" Margin="0,2,0,0" Text="桌面 UI（FlaUI.UIA3）。驱动 InsWorks.VDE.exe 或附加运行中进程，监测主流程、UI 响应与编辑窗开关泄漏。" />
                             </StackPanel>
                         </RadioButton>
+                        <RadioButton x:Name="OptEditorSweep" GroupName="Mode" Tag="editor-sweep" Style="{StaticResource OptionStyle}" BorderThickness="0,1,0,0" Checked="Mode_Checked">
+                            <StackPanel>
+                                <TextBlock Text="逐个打开工具编辑窗，切遍参数页与显示视图（全量巡检）" FontWeight="SemiBold" />
+                                <TextBlock Style="{StaticResource Muted}" Margin="0,2,0,0" Text="编辑器巡检。进程内直调 VDE 编辑器接口遍历全库 2D/3D/AI 工具或工程所有子工具，同步查报错、GDI 句柄与 ClrMD 窗口残留。" />
+                            </StackPanel>
+                        </RadioButton>
                     </StackPanel>
                 </Border>
 
@@ -103,6 +109,22 @@
                         <StackPanel x:Name="PanelUiCycles" Orientation="Horizontal" Margin="18,0,0,0" Visibility="Collapsed">
                             <TextBlock Text="开关次数" VerticalAlignment="Center" Margin="0,0,8,0" />
                             <ui:NumberBox x:Name="NumUiCycles" Width="116" Minimum="1" Maximum="500" SmallChange="5" MaxDecimalPlaces="0" ClearButtonEnabled="False" ValueChanged="NumUiCycles_ValueChanged" />
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
+
+                <StackPanel x:Name="PanelSweepOptions" Margin="0,18,0,0" Visibility="Collapsed">
+                    <TextBlock Style="{StaticResource Heading}" Text="巡检范围与轮数" />
+                    <StackPanel Orientation="Horizontal">
+                        <ComboBox x:Name="CmbSweepScope" Width="250" SelectionChanged="CmbSweepScope_SelectionChanged">
+                            <ComboBoxItem Tag="project" Content="当前工程与全部子工具（递归）" />
+                            <ComboBoxItem Tag="all-tools" Content="全库 2D/3D/AI 新建工具逐个巡检" />
+                            <ComboBoxItem Tag="examples" Content="VDE 安装目录全部官方示例工程" />
+                            <ComboBoxItem Tag="folder" Content="当前工程所在目录全部 .tolb" />
+                        </ComboBox>
+                        <StackPanel Orientation="Horizontal" Margin="18,0,0,0">
+                            <TextBlock Text="重复轮数" VerticalAlignment="Center" Margin="0,0,8,0" />
+                            <ui:NumberBox x:Name="NumSweepRepeat" Width="116" Minimum="1" Maximum="50" SmallChange="1" MaxDecimalPlaces="0" ClearButtonEnabled="False" ValueChanged="NumSweepRepeat_ValueChanged" />
                         </StackPanel>
                     </StackPanel>
                 </StackPanel>

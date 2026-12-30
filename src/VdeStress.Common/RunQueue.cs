@@ -29,12 +29,14 @@ namespace VdeStress.Common
         public string ProjectPath { get; set; } = "";
         public bool UseMock { get; set; }
         public string Label { get; set; } = "";
-        public string Mode { get; set; } = "run"; // run | diagnose | bisect | reload-cycle | verify | display-ab | ui-test
+        public string Mode { get; set; } = "run"; // run | diagnose | bisect | reload-cycle | verify | display-ab | ui-test | editor-sweep
         public int DurationSeconds { get; set; } = 18000; // of each step when Mode is bisect; per arm when display-ab
         public int WarmupSeconds { get; set; } = 1200;
         public int WindowSeconds { get; set; } = 300;
         public string UiScenario { get; set; } = "smoke"; // smoke | live-run | editor-cycle | interrupt | attach | custom
         public int UiCycles { get; set; } = 20;
+        public string SweepScope { get; set; } = "project"; // all-tools | project | examples | folder
+        public int SweepRepeat { get; set; } = 1;
 
         [Newtonsoft.Json.JsonIgnore]
         public string Name => UseMock ? "模拟工程" : IsSuite ? Path.GetFileName(ProjectPath).Substring(0, Path.GetFileName(ProjectPath).Length - VerifySuite.Extension.Length) : Path.GetFileNameWithoutExtension(ProjectPath);
@@ -45,7 +47,7 @@ namespace VdeStress.Common
 
         /// <summary>A comparison ends when its cases are through.</summary>
         [Newtonsoft.Json.JsonIgnore]
-        public string LengthText => Mode == "verify" ? "" : (Mode == "bisect" ? "每步 " : "") + RunPlanAdvisor.Format(DurationSeconds);
+        public string LengthText => Mode == "verify" ? "" : Mode == "editor-sweep" ? $"{Math.Max(1, SweepRepeat)} 轮" : (Mode == "bisect" ? "每步 " : "") + RunPlanAdvisor.Format(DurationSeconds);
 
         [Newtonsoft.Json.JsonIgnore]
         public string Title => $"{Name}　{RunModes.Name(Mode)}　{LengthText}".TrimEnd('　');
@@ -54,7 +56,7 @@ namespace VdeStress.Common
         {
             Id = id, ProjectPath = ProjectPath, UseMock = UseMock, Label = Label, Mode = Mode,
             DurationSeconds = DurationSeconds, WarmupSeconds = WarmupSeconds, WindowSeconds = WindowSeconds,
-            UiScenario = UiScenario, UiCycles = UiCycles
+            UiScenario = UiScenario, UiCycles = UiCycles, SweepScope = SweepScope, SweepRepeat = SweepRepeat
         };
 
         public string Arguments(RunOptions o)
@@ -63,6 +65,17 @@ namespace VdeStress.Common
             if (Mode == "verify")
                 return "verify" + (UseMock ? " --target mock" : $" --suite {Q(ProjectPath)}") + (string.IsNullOrWhiteSpace(o.VdeRoot) ? "" : $" --vde-root {Q(o.VdeRoot)}")
                     + $" --out {Q(o.OutputRoot)}" + (o.AllowSideEffects ? " --allow-side-effects" : "") + (o.StrictChildException ? " --strict-child-exception" : "");
+            if (Mode == "editor-sweep")
+            {
+                string scope = string.IsNullOrWhiteSpace(SweepScope) ? "project" : SweepScope;
+                string aSw = "editor-sweep" + (UseMock ? " --target mock" : " --target vde")
+                    + $" --scope {Q(scope)}"
+                    + (!UseMock && !string.IsNullOrWhiteSpace(ProjectPath) && (scope == "project" || scope == "folder") ? $" --project {Q(ProjectPath)}" : "")
+                    + (string.IsNullOrWhiteSpace(o.VdeRoot) ? "" : $" --vde-root {Q(o.VdeRoot)}")
+                    + $" --label {Q(string.IsNullOrWhiteSpace(Label) ? Name : Label)}"
+                    + $" --repeat {Math.Max(1, SweepRepeat)} --sample-ms {o.SampleMs} --out {Q(o.OutputRoot)}";
+                return aSw;
+            }
             if (Mode == "ui-test")
             {
                 string scen = string.IsNullOrWhiteSpace(UiScenario) ? "smoke" : UiScenario;
@@ -88,10 +101,10 @@ namespace VdeStress.Common
 
     public static class RunModes
     {
-        public static readonly string[] All = { "run", "diagnose", "bisect", "reload-cycle", "display-ab", "ui-test" };
+        public static readonly string[] All = { "run", "diagnose", "bisect", "reload-cycle", "display-ab", "ui-test", "editor-sweep" };
 
         /// <summary>Also what has no duration to choose.</summary>
-        public static readonly string[] ForPlan = { "run", "diagnose", "bisect", "reload-cycle", "display-ab", "ui-test", "verify" };
+        public static readonly string[] ForPlan = { "run", "diagnose", "bisect", "reload-cycle", "display-ab", "ui-test", "editor-sweep", "verify" };
 
         public static string Name(string mode)
         {
@@ -103,6 +116,7 @@ namespace VdeStress.Common
                 case "reload": return "反复加载";
                 case "display-ab": return "显示对照";
                 case "ui-test": return "桌面 UI";
+                case "editor-sweep": return "编辑器巡检";
                 case "verify": return "结果比对";
                 default: return "标准压测";
             }

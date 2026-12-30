@@ -237,18 +237,29 @@ namespace VdeStress.Attribution
             bool IsWindowOrEditorType(string typeName)
             {
                 if (string.IsNullOrEmpty(typeName)) return false;
-                // Exclude low-level CLR/WPF infrastructure primitives that are not actual windows/editors
-                if (typeName.StartsWith("System.Windows.Media.", StringComparison.Ordinal) ||
+                // Exclude low-level CLR/WPF/WinForms infrastructure singletons & generic wrappers
+                if (typeName.StartsWith("System.Collections.", StringComparison.Ordinal) ||
+                    typeName.StartsWith("System.Windows.Media.", StringComparison.Ordinal) ||
                     typeName.StartsWith("System.Windows.Input.", StringComparison.Ordinal) ||
                     typeName.StartsWith("MS.Internal.", StringComparison.Ordinal) ||
+                    typeName.Equals("System.Windows.Forms.Application+ParkingWindow", StringComparison.Ordinal) ||
+                    typeName.Equals("System.Windows.Forms.Control+ControlNativeWindow", StringComparison.Ordinal) ||
                     typeName.EndsWith("[]", StringComparison.Ordinal) ||
+                    typeName.Contains("EqualityComparer") ||
+                    typeName.Contains("+<>c") ||
+                    typeName.Contains("+<") ||
                     typeName.Contains("EventArgs") ||
                     typeName.Contains("EventHandler") ||
                     typeName.Contains("Style") ||
                     typeName.Contains("Chrome"))
                     return false;
 
-                string shortName = typeName;
+                // Strip generic type arguments (e.g. Foo<BarToolEditor> -> Foo) so container/comparer types are not misclassified
+                string outerName = typeName;
+                int lt = outerName.IndexOf('<');
+                if (lt >= 0) outerName = outerName.Substring(0, lt);
+
+                string shortName = outerName;
                 int dot = shortName.LastIndexOf('.');
                 if (dot >= 0) shortName = shortName.Substring(dot + 1);
 

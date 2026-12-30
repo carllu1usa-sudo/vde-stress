@@ -169,6 +169,61 @@ namespace VdeStress.Tests
             Assert.StartsWith("ui-test --target vde", m8.Arguments(opts));
             Assert.Contains("--scenario \"editor-cycle\"", m8.Arguments(opts));
             Assert.Contains("--cycles 50", m8.Arguments(opts));
+
+            var swAll = new RunTask { Id = "c", ProjectPath = @"D:\a.tolb", Mode = "editor-sweep", SweepScope = "all-tools", SweepRepeat = 2 };
+            string swArgs = swAll.Arguments(opts);
+            Assert.StartsWith("editor-sweep --target vde", swArgs);
+            Assert.Contains("--scope \"all-tools\"", swArgs);
+            Assert.Contains("--repeat 2", swArgs);
+            Assert.DoesNotContain("--project", swArgs);
+
+            var swProj = new RunTask { Id = "d", ProjectPath = @"D:\a.tolb", Mode = "editor-sweep", SweepScope = "project", SweepRepeat = 1 };
+            Assert.Contains("--project \"D:\\a.tolb\"", swProj.Arguments(opts));
+        }
+
+        [Fact]
+        public void EditorSweepJudge_evaluates_pass_failure_gdi_and_window_leaks_and_renders_report()
+        {
+            var clean = new EditorSweepRunData
+            {
+                Spec = new EditorSweepSpec { Name = "CleanSweep", Scope = "project", MaxAllowedGdiDelta = 40, MaxAllowedWindowObjectsDelta = 3 },
+                TargetKind = "mock",
+                VdeVersion = "Mock 1.0",
+                AllMastersUnchanged = true,
+                ClrMdStatus = "ClrMD 窗口比对完成（跟踪 1 类窗口/编辑窗，净增 +0）",
+                Items =
+                {
+                    new EditorSweepItemResult { Index = 1, Kind = "Project", Name = "Demo.tolb", ToolType = "InsToolBlock", Passed = true, RunsExecuted = 3, RunsAccepted = 3, ParamTabsVisited = 2, ParamTabsTotal = 2, RecordsVisited = 2, RecordsTotal = 2, ElapsedMs = 120, PrivateBytesBefore = 100L * 1024 * 1024, PrivateBytesAfter = 105L * 1024 * 1024, GdiBefore = 40, GdiAfter = 42, UserBefore = 20, UserAfter = 21, HandlesBefore = 200, HandlesAfter = 204 },
+                    new EditorSweepItemResult { Index = 2, Kind = "ChildTool", Name = "BlobTool1", ToolType = "InsBlobTool", ParentPath = "Demo.tolb", Depth = 1, Passed = true, RunsExecuted = 1, RunsAccepted = 1, ParamTabsVisited = 3, ParamTabsTotal = 3, RecordsVisited = 3, RecordsTotal = 3, ElapsedMs = 85, PrivateBytesBefore = 105L * 1024 * 1024, PrivateBytesAfter = 106L * 1024 * 1024, GdiBefore = 42, GdiAfter = 43, UserBefore = 21, UserAfter = 21, HandlesBefore = 204, HandlesAfter = 205 }
+                },
+                Pings = { new UiPingSample { Sample = 1, ElapsedSeconds = 1, PingMs = 4.5, Alive = true } }
+            };
+
+            var ok = EditorSweepJudge.Evaluate(clean);
+            Assert.Equal(VerdictStatus.Green, ok.OverallStatus);
+            Assert.Equal(ExitCodes.Pass, ok.RecommendedExitCode);
+            Assert.Equal(2, ok.ItemsPassed);
+            Assert.Equal(5, ok.TotalParamTabsVisited);
+            Assert.Equal(5, ok.TotalRecordsVisited);
+
+            // Inject item failure + GDI leak + ClrMD surviving Window objects
+            clean.Items[1].Passed = false;
+            clean.Items[1].Error = "SwitchParamTab(2) 抛出 NullReferenceException";
+            clean.Items[1].GdiAfter = 160;
+            clean.WindowObjectDiffs.Add(new UiWindowObjectDiff { TypeName = "VdeStress.EditorHost.MockToolEditorWindow", BaselineCount = 0, EndCount = 6, DeltaCount = 6 });
+
+            var fail = EditorSweepJudge.Evaluate(clean);
+            Assert.Equal(VerdictStatus.Red, fail.OverallStatus);
+            Assert.Equal(ExitCodes.Fail, fail.RecommendedExitCode);
+            Assert.Contains(fail.Verdicts, v => v.Dimension == "编辑器巡检通过率" && v.Status == VerdictStatus.Red);
+            Assert.Contains(fail.Verdicts, v => v.Dimension == "编辑器内存与句柄泄漏" && v.Status == VerdictStatus.Red);
+            Assert.Contains(fail.Verdicts, v => v.Dimension == "托管窗口对象残留" && v.Status == VerdictStatus.Red);
+
+            string html = EditorSweepReport.Build(clean, fail, Path.GetTempPath());
+            Assert.Contains("编辑器巡检报告", html);
+            Assert.Contains("VDE 进程内编辑器深度巡检", html);
+            Assert.Contains("MockToolEditorWindow", html);
+            Assert.Contains("BlobTool1", html);
         }
     }
 }

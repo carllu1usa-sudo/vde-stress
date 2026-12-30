@@ -45,6 +45,8 @@ namespace VdeStress.Gui
             ModeOption(_cfg.Mode).IsChecked = true;
             SelectUiScenario(_cfg.UiScenario);
             NumUiCycles.Value = Math.Max(1, _cfg.UiCycles);
+            SelectSweepScope(_cfg.SweepScope);
+            NumSweepRepeat.Value = Math.Max(1, _cfg.SweepRepeat);
             LoadPlan();
             _loading = false;
             RefreshChrome();
@@ -106,6 +108,7 @@ namespace VdeStress.Gui
             : mode == "reload-cycle" ? OptReload
             : mode == "display-ab" ? OptDisplayAb
             : mode == "ui-test" ? OptUiTest
+            : mode == "editor-sweep" ? OptEditorSweep
             : OptRun;
 
         private void SelectUiScenario(string scenario)
@@ -140,6 +143,38 @@ namespace VdeStress.Gui
             SaveSettings();
         }
 
+        private void SelectSweepScope(string scope)
+        {
+            string want = string.IsNullOrWhiteSpace(scope) ? "project" : scope;
+            for (int i = 0; i < CmbSweepScope.Items.Count; i++)
+            {
+                if (CmbSweepScope.Items[i] is ComboBoxItem ci && string.Equals(ci.Tag as string, want, StringComparison.OrdinalIgnoreCase))
+                {
+                    CmbSweepScope.SelectedIndex = i;
+                    return;
+                }
+            }
+            if (CmbSweepScope.Items.Count > 0) CmbSweepScope.SelectedIndex = 0;
+        }
+
+        private void CmbSweepScope_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_loading) return;
+            if (CmbSweepScope.SelectedItem is ComboBoxItem ci && ci.Tag is string tag)
+            {
+                _cfg.SweepScope = tag;
+                SaveSettings();
+                RefreshSetup();
+            }
+        }
+
+        private void NumSweepRepeat_ValueChanged(object sender, NumberBoxValueChangedEventArgs e)
+        {
+            if (_loading || NumSweepRepeat.Value == null) return;
+            _cfg.SweepRepeat = Math.Max(1, (int)NumSweepRepeat.Value.Value);
+            SaveSettings();
+        }
+
         private RunLength Length => _cfg.LengthFor(_cfg.Mode);
 
         private void Mode_Checked(object sender, RoutedEventArgs e)
@@ -158,9 +193,16 @@ namespace VdeStress.Gui
             RefreshSetup();
         }
 
+        private bool SweepNoProjectNeeded =>
+            _cfg.Mode == "editor-sweep"
+            && (string.Equals(_cfg.SweepScope, "all-tools", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(_cfg.SweepScope, "examples", StringComparison.OrdinalIgnoreCase));
+
         private bool ProjectReady =>
             _cfg.UseMock || _preview
+            || SweepNoProjectNeeded
             || (_cfg.Mode == "ui-test" && string.Equals(_cfg.UiScenario, "attach", StringComparison.OrdinalIgnoreCase))
+            || (_cfg.Mode == "editor-sweep" && string.Equals(_cfg.SweepScope, "folder", StringComparison.OrdinalIgnoreCase) && (Directory.Exists(_cfg.ProjectPath) || File.Exists(_cfg.ProjectPath)))
             || (File.Exists(_cfg.ProjectPath) && _cfg.ProjectPath.EndsWith(".tolb", StringComparison.OrdinalIgnoreCase));
 
         private void RefreshSetup()
@@ -169,17 +211,27 @@ namespace VdeStress.Gui
             var len = Length;
 
             bool isUiAttach = mode == "ui-test" && string.Equals(_cfg.UiScenario, "attach", StringComparison.OrdinalIgnoreCase);
+            bool noProj = isUiAttach || SweepNoProjectNeeded;
             PanelUiScenario.Visibility = Show(mode == "ui-test");
             PanelUiCycles.Visibility = Show(mode == "ui-test" && string.Equals(_cfg.UiScenario, "editor-cycle", StringComparison.OrdinalIgnoreCase));
+            PanelSweepOptions.Visibility = Show(mode == "editor-sweep");
 
-            TxtProject.IsEnabled = !_cfg.UseMock && !isUiAttach;
-            BtnPreflight.IsEnabled = ProjectReady && !_preflightRunning && !isUiAttach;
+            TxtProject.IsEnabled = !_cfg.UseMock && !noProj;
+            BtnPreflight.IsEnabled = ProjectReady && !_preflightRunning && !noProj;
             if (isUiAttach) Hint("将自动附加到本机正在运行的 InsWorks.VDE.exe 进程进行监测，不修改工程也不操作界面。");
+            else if (SweepNoProjectNeeded)
+                Hint(string.Equals(_cfg.SweepScope, "all-tools", StringComparison.OrdinalIgnoreCase)
+                    ? "无需选择工程：将自动遍历 VDE 工具库全部 2D/3D/AI 工具，逐个弹窗运行并切遍参数页。"
+                    : "无需选择工程：将自动发现并复制 VDE 安装目录下全部官方示例 .tolb 进行巡检。");
             else if (_cfg.UseMock) Hint("正在使用内置模拟工程，可在“设置”里关闭。");
             else if (_cfg.ProjectPath.Length == 0) Hint("");
             else if (!ProjectReady) Hint(File.Exists(_cfg.ProjectPath) ? "这不是 .tolb 工程文件。" : "找不到这个文件。", "StBad");
+            else if (Directory.Exists(_cfg.ProjectPath)) Hint("将扫描该目录下所有 .tolb 工程并逐一在副本上巡检，不会修改原文件。");
             else Hint(_preview ? "38.2 MB。只在副本上运行，不会修改原文件。" : $"{new FileInfo(_cfg.ProjectPath).Length / 1048576.0:N1} MB。只在副本上运行，不会修改原文件。");
 
+            bool showLengths = mode != "editor-sweep";
+            TxtLengthTitle.Visibility = Show(showLengths);
+            PanelLengths.Visibility = Show(showLengths);
             TxtLengthTitle.Text = mode == "bisect" ? "每一步跑多久" : mode == "display-ab" ? "每组跑多久（关闭 + 开启显示）" : "跑多久";
             PanelLengths.Children.Clear();
             RadioButton Choice(string text, RunLength p, bool on)
@@ -342,7 +394,7 @@ namespace VdeStress.Gui
             Row("使用内置模拟工程", "不需要 VDE，用来熟悉流程。", Toggle(() => _cfg.UseMock, v => _cfg.UseMock = v));
             var self = new Wpf.Ui.Controls.Button { Content = "运行自检" };
             self.Click += (s, e) => StartRun("verify-mock");
-            Row("检查本工具是否可靠", "用 10 个已知答案的模拟工程（含 M7 显示对照与 M8 FlaUI 桌面测试）验证测量和判定。", self);
+            Row("检查本工具是否可靠", "用 11 个已知答案的模拟工程（含 M7 显示对照、M8 FlaUI 桌面测试与进程内编辑器巡检）验证测量和判定。", self);
         }
 
         private void Section(string title)
